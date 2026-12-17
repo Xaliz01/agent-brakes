@@ -1,3 +1,10 @@
+# agent-brakes local state (also ensured by `agent-brakes init`)
+.brakes/state/
+.brakes/usage.jsonl
+
+# Test build output
+test-dist/
+
 # Logs
 logs
 *.log

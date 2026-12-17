@@ -1,0 +1,56 @@
+{
+  "name": "agent-brakes",
+  "version": "0.1.0",
+  "description": "Real-time guardrails and token telemetry for Cursor AI coding agents — zero MCP, hooks-only.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "agent-brakes": "./dist/cli.js",
+    "brakes": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test test-dist/*.test.js",
+    "prepublishOnly": "npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Xaliz01/agent-brakes.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Xaliz01/agent-brakes/issues"
+  },
+  "homepage": "https://github.com/Xaliz01/agent-brakes#readme",
+  "keywords": [
+    "cursor",
+    "ai",
+    "agents",
+    "guardrails",
+    "telemetry",
+    "hooks",
+    "token-usage",
+    "cost"
+  ],
+  "author": "Xaliz01",
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}

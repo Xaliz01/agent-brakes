@@ -1,0 +1,157 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { makeTempProject, packageRoot, writeFile } from "./helpers.js";
+import { initBrakes } from "../dist/init.js";
+
+function runHookCli(
+  payload: unknown,
+  cwd: string,
+  env: Record<string, string> = {},
+): { stdout: string; stderr: string; status: number | null } {
+  const cli = path.join(packageRoot(), "dist", "cli.js");
+  const result = spawnSync(process.execPath, [cli, "hook"], {
+    cwd,
+    input: JSON.stringify(payload),
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+  return {
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+    status: result.status,
+  };
+}
+
+test("hook fail-open on malformed stdin", () => {
+  const root = makeTempProject();
+  const cli = path.join(packageRoot(), "dist", "cli.js");
+  const result = spawnSync(process.execPath, [cli, "hook"], {
+    cwd: root,
+    input: "not-json{{{",
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout.trim(), "{}");
+});
+
+test("hook fail-open on empty stdin", () => {
+  const root = makeTempProject();
+  const cli = path.join(packageRoot(), "dist", "cli.js");
+  const result = spawnSync(process.execPath, [cli, "hook"], {
+    cwd: root,
+    input: "",
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout.trim(), "{}");
+});
+
+test("hook evaluates guards and appends telemetry", () => {
+  const root = makeTempProject();
+  initBrakes({ projectRoot: root });
+  writeFile(root, "src/x.ts", "export {}\n");
+
+  const configPath = path.join(root, ".brakes", "config.json");
+  const cfg = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+    explorationBudget: { blockRepeatedFileReads: number };
+  };
+  cfg.explorationBudget.blockRepeatedFileReads = 2;
+  fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+
+  const payloadBase = {
+    conversation_id: "hook-live-1",
+    workspace_roots: [root],
+    cwd: root,
+    tool_name: "Read",
+    tool_input: { path: "src/x.ts" },
+  };
+
+  const first = runHookCli(
+    { ...payloadBase, hook_event_name: "preToolUse" },
+    root,
+  );
+  assert.equal(first.status, 0);
+  assert.equal(JSON.parse(first.stdout.trim()).permission, undefined);
+
+  const second = runHookCli(
+    { ...payloadBase, hook_event_name: "preToolUse" },
+    root,
+  );
+  assert.equal(second.status, 0);
+  const denied = JSON.parse(second.stdout.trim()) as {
+    permission?: string;
+    agent_message?: string;
+  };
+  assert.equal(denied.permission, "deny");
+  assert.match(String(denied.agent_message), /has not changed/i);
+
+  const usage = fs.readFileSync(
+    path.join(root, ".brakes", "usage.jsonl"),
+    "utf8",
+  );
+  assert.ok(usage.includes("hook-live-1"));
+  assert.ok(usage.includes("preToolUse"));
+});
+
+test("stop events record tokens for later accumulation", () => {
+  const root = makeTempProject();
+  initBrakes({ projectRoot: root });
+
+  for (const tokens of [
+    { input_tokens: 100, output_tokens: 10, cache_read_tokens: 20 },
+    { input_tokens: 50, output_tokens: 5, cache_read_tokens: 10 },
+  ]) {
+    const result = runHookCli(
+      {
+        hook_event_name: "stop",
+        conversation_id: "stop-acc",
+        workspace_roots: [root],
+        cwd: root,
+        model: "claude-sonnet-4",
+        ...tokens,
+      },
+      root,
+    );
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout.trim(), "{}");
+  }
+
+  const reportCli = path.join(packageRoot(), "dist", "cli.js");
+  const report = spawnSync(
+    process.execPath,
+    [reportCli, "report", "--session", "stop-acc", "--json"],
+    { cwd: root, encoding: "utf8" },
+  );
+  assert.equal(report.status, 0);
+  const sessions = JSON.parse(report.stdout) as Array<{
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    stopCount: number;
+  }>;
+  assert.equal(sessions[0].stopCount, 2);
+  assert.equal(sessions[0].inputTokens, 150);
+  assert.equal(sessions[0].outputTokens, 15);
+  assert.equal(sessions[0].cacheReadTokens, 30);
+});
+
+test("AGENT_BRAKES_DEBUG writes debug.log", () => {
+  const root = makeTempProject();
+  initBrakes({ projectRoot: root });
+  runHookCli(
+    {
+      hook_event_name: "stop",
+      conversation_id: "dbg",
+      workspace_roots: [root],
+      cwd: root,
+    },
+    root,
+    { AGENT_BRAKES_DEBUG: "1" },
+  );
+  const debugLog = path.join(root, ".brakes", "state", "debug.log");
+  assert.ok(fs.existsSync(debugLog));
+  assert.match(fs.readFileSync(debugLog, "utf8"), /hook_payload/);
+});
