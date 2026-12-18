@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { BrakesConfig, ModelPricing } from "./types.js";
 import { BRAKES_DIR, CONFIG_FILE } from "./paths.js";
+import { setMapAlwaysApply } from "./map/lifecycle.js";
 
 /** Built-in pricing for popular models (USD per 1M tokens). */
 export const BUILTIN_PRICING: Record<string, ModelPricing> = {
@@ -138,6 +139,16 @@ export function defaultConfig(strict = false): BrakesConfig {
     noisyCommands: {
       enabled: true,
     },
+    unboundedRead: {
+      enabled: true,
+      maxLines: 700,
+      maxBytes: 30_000,
+      block: false,
+    },
+    verboseShell: {
+      enabled: true,
+      block: false,
+    },
     repeatedToolCalls: {
       windowSize: 8,
       warnAfter: 3,
@@ -221,11 +232,15 @@ export interface SetGuardsEnabledResult {
   configPath: string;
   enabled: boolean;
   created: boolean;
+  /** Whether the generated map rule's alwaysApply was updated. */
+  mapUpdated: boolean;
 }
 
 /**
  * Toggle top-level `enabled` in `.brakes/config.json`.
  * Creates a default config when missing; otherwise preserves all existing keys.
+ * Also toggles `alwaysApply` on `.cursor/rules/agent-brakes-map.mdc` when present
+ * so A/B `off` baselines do not benefit from the map rule.
  */
 export function setGuardsEnabled(
   projectRoot: string,
@@ -235,23 +250,26 @@ export function setGuardsEnabled(
   const configPath = path.join(dir, CONFIG_FILE);
   fs.mkdirSync(dir, { recursive: true });
 
+  let created = false;
   if (!fs.existsSync(configPath)) {
     const config = defaultConfig(false);
     config.enabled = enabled;
     writeConfig(projectRoot, config);
-    return { configPath, enabled, created: true };
+    created = true;
+  } else {
+    let parsed: Record<string, unknown> = {};
+    try {
+      const raw: unknown = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      if (isPlainObject(raw)) {
+        parsed = { ...raw };
+      }
+    } catch {
+      parsed = {};
+    }
+    parsed.enabled = enabled;
+    fs.writeFileSync(configPath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
   }
 
-  let parsed: Record<string, unknown> = {};
-  try {
-    const raw: unknown = JSON.parse(fs.readFileSync(configPath, "utf8"));
-    if (isPlainObject(raw)) {
-      parsed = { ...raw };
-    }
-  } catch {
-    parsed = {};
-  }
-  parsed.enabled = enabled;
-  fs.writeFileSync(configPath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
-  return { configPath, enabled, created: false };
+  const mapUpdated = setMapAlwaysApply(projectRoot, enabled);
+  return { configPath, enabled, created, mapUpdated };
 }
