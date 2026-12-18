@@ -1,4 +1,10 @@
-export { defaultConfig, loadConfig, writeConfig, BUILTIN_PRICING } from "./config.js";
+export {
+  defaultConfig,
+  loadConfig,
+  writeConfig,
+  setGuardsEnabled,
+  BUILTIN_PRICING,
+} from "./config.js";
 export { estimateCostUsd, resolvePricing, formatUsd } from "./pricing.js";
 export { aggregateSessions, buildReport, runReport } from "./report.js";
 export { buildCompare, runCompare } from "./compare.js";

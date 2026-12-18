@@ -156,6 +156,11 @@ export interface TerminalPollingConfig {
 }
 
 export interface BrakesConfig {
+  /**
+   * When false, hooks skip all guard warnings/blocks but still append
+   * telemetry to `.brakes/usage.jsonl` (for A/B baselines via `compare`).
+   */
+  enabled: boolean;
   debug: boolean;
   explorationBudget: ExplorationBudgetConfig;
   repeatedFileWrites: RepeatedFileWritesConfig;

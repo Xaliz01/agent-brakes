@@ -288,6 +288,8 @@ export function statusBrakes(projectRoot = process.cwd()): {
   sessionCount: number;
   hookCommand: string | null;
   strictMode: boolean | null;
+  /** Guardrails on/off (telemetry always runs). Defaults to true when unset. */
+  guardsEnabled: boolean;
 } {
   const hooksPath = path.join(projectRoot, HOOKS_JSON);
   const existing = loadHooksFile(hooksPath);
@@ -323,11 +325,14 @@ export function statusBrakes(projectRoot = process.cwd()): {
   }
 
   let strictMode: boolean | null = null;
+  let guardsEnabled = true;
   if (configExists) {
     try {
       const cfg = JSON.parse(fs.readFileSync(paths.config, "utf8")) as {
+        enabled?: boolean;
         explorationBudget?: { blockRepeatedFileReads?: number | null };
       };
+      if (cfg.enabled === false) guardsEnabled = false;
       const block = cfg.explorationBudget?.blockRepeatedFileReads;
       strictMode = block === 3;
     } catch {
@@ -342,5 +347,6 @@ export function statusBrakes(projectRoot = process.cwd()): {
     sessionCount,
     hookCommand,
     strictMode,
+    guardsEnabled,
   };
 }

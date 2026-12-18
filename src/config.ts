@@ -114,6 +114,7 @@ export const DEFAULT_FALLBACK_PRICING: ModelPricing = {
 
 export function defaultConfig(strict = false): BrakesConfig {
   return {
+    enabled: true,
     debug: false,
     explorationBudget: {
       warnAtReads: 30,
@@ -213,4 +214,43 @@ export function writeConfig(
     fs.writeFileSync(configPath, body, "utf8");
   }
   return configPath;
+}
+
+export interface SetGuardsEnabledResult {
+  configPath: string;
+  enabled: boolean;
+  created: boolean;
+}
+
+/**
+ * Toggle top-level `enabled` in `.brakes/config.json`.
+ * Creates a default config when missing; otherwise preserves all existing keys.
+ */
+export function setGuardsEnabled(
+  projectRoot: string,
+  enabled: boolean,
+): SetGuardsEnabledResult {
+  const dir = path.join(projectRoot, BRAKES_DIR);
+  const configPath = path.join(dir, CONFIG_FILE);
+  fs.mkdirSync(dir, { recursive: true });
+
+  if (!fs.existsSync(configPath)) {
+    const config = defaultConfig(false);
+    config.enabled = enabled;
+    writeConfig(projectRoot, config);
+    return { configPath, enabled, created: true };
+  }
+
+  let parsed: Record<string, unknown> = {};
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    if (isPlainObject(raw)) {
+      parsed = { ...raw };
+    }
+  } catch {
+    parsed = {};
+  }
+  parsed.enabled = enabled;
+  fs.writeFileSync(configPath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
+  return { configPath, enabled, created: false };
 }

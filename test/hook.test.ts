@@ -204,6 +204,63 @@ test("multi-root hook writes telemetry to configured repo-b, stop follows sessio
   assert.match(usage, /"event":"stop"/);
 });
 
+test("enabled:false skips guard blocks but still logs telemetry", () => {
+  const root = makeTempProject();
+  initBrakes({ projectRoot: root });
+  writeFile(root, "src/x.ts", "export {}\n");
+
+  const configPath = path.join(root, ".brakes", "config.json");
+  const cfg = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+    enabled?: boolean;
+    explorationBudget: { blockRepeatedFileReads: number };
+  };
+  cfg.enabled = false;
+  cfg.explorationBudget.blockRepeatedFileReads = 2;
+  fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+
+  const payloadBase = {
+    conversation_id: "disabled-guards",
+    workspace_roots: [root],
+    cwd: root,
+    tool_name: "Read",
+    tool_input: { path: "src/x.ts" },
+  };
+
+  for (let i = 0; i < 3; i++) {
+    const result = runHookCli(
+      { ...payloadBase, hook_event_name: "preToolUse" },
+      root,
+    );
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout.trim(), "{}");
+  }
+
+  const stop = runHookCli(
+    {
+      hook_event_name: "stop",
+      conversation_id: "disabled-guards",
+      workspace_roots: [root],
+      cwd: root,
+      input_tokens: 42,
+      output_tokens: 7,
+      cache_read_tokens: 3,
+    },
+    root,
+  );
+  assert.equal(stop.status, 0);
+  assert.equal(stop.stdout.trim(), "{}");
+
+  const usage = fs.readFileSync(
+    path.join(root, ".brakes", "usage.jsonl"),
+    "utf8",
+  );
+  assert.match(usage, /disabled-guards/);
+  assert.match(usage, /preToolUse/);
+  assert.match(usage, /"event":"stop"/);
+  assert.match(usage, /"inputTokens":42/);
+  assert.doesNotMatch(usage, /"guard"/);
+});
+
 test("hook --root overrides workspace_roots[0]", () => {
   const repoA = makeTempProject();
   const repoB = makeTempProject();

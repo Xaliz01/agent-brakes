@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { setGuardsEnabled } from "./config.js";
 import { runHook } from "./hook.js";
 import { initBrakes, statusBrakes, uninstallBrakes } from "./init.js";
 import { runReport } from "./report.js";
@@ -14,6 +15,8 @@ agent-brakes — real-time guardrails & token telemetry for Cursor agents
 
 Usage:
   agent-brakes init [--strict] [--force] [--dry-run] [--command <cmd>] [--local]
+  agent-brakes on | enable
+  agent-brakes off | disable
   agent-brakes hook [--root <dir>]
   agent-brakes report [--last <n>] [--session <id>] [--json]
   agent-brakes compare <sessionA> <sessionB> [--json]
@@ -24,6 +27,10 @@ Usage:
 Init flags:
   --command <cmd>  Override the hook command written to .cursor/hooks.json
   --local          Use "<node> <this-cli> hook" (for npm link / local Node)
+
+Toggle:
+  on / enable      Set "enabled": true in .brakes/config.json (guards on)
+  off / disable    Set "enabled": false (telemetry only; report/compare still work)
 
 Aliases: brakes
 
@@ -145,6 +152,22 @@ async function main(): Promise<void> {
       return;
     }
 
+    case "on":
+    case "enable": {
+      setGuardsEnabled(process.cwd(), true);
+      process.stdout.write("agent-brakes: guardrails enabled\n");
+      return;
+    }
+
+    case "off":
+    case "disable": {
+      setGuardsEnabled(process.cwd(), false);
+      process.stdout.write(
+        "agent-brakes: guardrails disabled (telemetry logging remains active for report/compare)\n",
+      );
+      return;
+    }
+
     case "report": {
       const lastRaw = flags.last;
       const last =
@@ -202,6 +225,9 @@ async function main(): Promise<void> {
       }
       process.stdout.write(
         `  config:  ${s.configExists ? "present" : "missing"}\n`,
+      );
+      process.stdout.write(
+        `  guards:  ${s.guardsEnabled ? "enabled" : "disabled (telemetry only)"}\n`,
       );
       if (s.strictMode !== null) {
         process.stdout.write(

@@ -66,15 +66,19 @@ npx agent-brakes init
 | Command | Purpose |
 | --- | --- |
 | `agent-brakes init [--strict] [--force] [--dry-run] [--command <cmd>] [--local]` | Install/merge Cursor hooks + config |
+| `agent-brakes on` / `enable` | Set `"enabled": true` — guardrails on |
+| `agent-brakes off` / `disable` | Set `"enabled": false` — telemetry only (no warnings/blocks) |
 | `agent-brakes hook [--root <dir>]` | Stdin Cursor payload → guards + telemetry → stdout response |
+| `agent-brakes report [--last n] [--session id] [--json]` | Aggregate sessions / cost / waste |
+| `agent-brakes compare <A> <B> [--json]` | Side-by-side A/B with deltas |
+| `agent-brakes status` | Hook install + guards on/off + config + session count |
+| `agent-brakes uninstall` | Remove only agent-brakes hook entries |
 
 `init --command <cmd>` writes that exact command into `.cursor/hooks.json`. `init --local` writes `"<process.execPath> <resolved-cli-path> hook"` (quoted when paths contain spaces) so linked or nvm-managed Node installs work from Cursor’s GUI process without `npx`/nvm on PATH. Default remains `npx -y agent-brakes hook` (or the local `node_modules/.bin` shim when present).
 
 `hook --root <dir>` (or `AGENT_BRAKES_ROOT`) forces the project root used for `.brakes/` state and telemetry — useful in multi-root Cursor workspaces.
-| `agent-brakes report [--last n] [--session id] [--json]` | Aggregate sessions / cost / waste |
-| `agent-brakes compare <A> <B> [--json]` | Side-by-side A/B with deltas |
-| `agent-brakes status` | Hook install + config + session count |
-| `agent-brakes uninstall` | Remove only agent-brakes hook entries |
+
+Use `off` during a baseline A/B run so hooks keep writing `.brakes/usage.jsonl` (for `report` / `compare`) without blocking or warning. `on` turns guardrails back on.
 
 Bin aliases: `agent-brakes` and `brakes`.
 
@@ -110,6 +114,7 @@ All hooks **fail open** (`{}\n`) on malformed stdin or unexpected errors so Curs
 
 ```json
 {
+  "enabled": true,
   "debug": false,
   "explorationBudget": {
     "warnAtReads": 30,

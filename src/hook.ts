@@ -75,7 +75,11 @@ export async function runHook(options: RunHookOptions = {}): Promise<void> {
         : "unknown";
 
     const state = loadState(projectRoot, conversationId);
-    const result = evaluateGuards(payload, state, config, projectRoot);
+    // When disabled: no guard warnings/blocks, but telemetry still logs for A/B.
+    const result =
+      config.enabled === false
+        ? { response: {}, triggers: [], state, outputChars: undefined as number | undefined }
+        : evaluateGuards(payload, state, config, projectRoot);
 
     // Refresh context peak from any event that carries it
     const pct = toNumber(payload.context_usage_percent);
