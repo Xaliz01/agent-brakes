@@ -57,12 +57,18 @@ const POLL_TOOLS = new Set([
   "terminal_output",
 ]);
 
-/** Tools ignored by the repeated identical tool-call sliding window. */
+/**
+ * Tools ignored by the repeated identical tool-call sliding window.
+ * Writes are excluded so legitimate iterative Edit/StrReplace/Write fixes
+ * are not hard-blocked; thrash is handled by repeatedFileWrites (warn-only
+ * by default).
+ */
 const IGNORED_FOR_REPEAT = new Set([
   ...READ_TOOLS,
   ...GREP_TOOLS,
   ...LIST_TOOLS,
   ...POLL_TOOLS,
+  ...WRITE_TOOLS,
 ]);
 
 export function normalizeToolName(toolName: string | undefined): string {
@@ -145,6 +151,19 @@ export function readSliceKey(input: ToolInput | undefined): string {
   return `${o}:${l}`;
 }
 
+/** Short stable digest so different edit payloads do not collide. */
+function contentDigest(input: ToolInput | undefined): string {
+  if (!input) return "";
+  const parts: string[] = [];
+  for (const key of ["old_string", "new_string", "contents", "content"] as const) {
+    const value = input[key];
+    if (typeof value === "string" && value.length > 0) {
+      parts.push(`${key}:${value.length}:${value.slice(0, 64)}`);
+    }
+  }
+  return parts.join("~");
+}
+
 /** Fingerprint for repeated identical tool-call detection. */
 export function toolCallFingerprint(
   toolName: string | undefined,
@@ -161,7 +180,8 @@ export function toolCallFingerprint(
       : typeof input?.query === "string"
         ? input.query
         : "";
-  return `${name}|${pathKey}|${cmd}|${slice}|${pattern}`;
+  const content = contentDigest(input);
+  return `${name}|${pathKey}|${cmd}|${slice}|${pattern}|${content}`;
 }
 
 export function categorizeTool(

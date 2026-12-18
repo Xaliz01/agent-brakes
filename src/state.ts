@@ -19,6 +19,8 @@ export function createEmptyState(conversationId: string): SessionState {
     lastFailedCommand: null,
     identicalCommandFailureStreak: 0,
     recentToolCalls: [],
+    recentHookDenies: [],
+    recentHookDenyKeys: [],
     terminalPollCount: 0,
     compactionCount: 0,
     contextPeakPercent: 0,
@@ -47,6 +49,8 @@ export function loadState(
       fileReads: parsed.fileReads ?? {},
       fileWrites: parsed.fileWrites ?? {},
       recentToolCalls: parsed.recentToolCalls ?? [],
+      recentHookDenies: parsed.recentHookDenies ?? [],
+      recentHookDenyKeys: parsed.recentHookDenyKeys ?? [],
       guardTriggers: parsed.guardTriggers ?? [],
     };
   } catch {

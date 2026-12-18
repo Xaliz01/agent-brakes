@@ -97,16 +97,18 @@ Estimated **$** cost uses fresh input (`max(0, input − cacheRead)`), cache-rea
 | Guard | Default behavior |
 | --- | --- |
 | **explorationBudget** | Warn at 30 reads / 10 greps; warn at 3 unchanged re-reads; **block** at 4 (strict: 3) same file+slice while `mtime:size` unchanged |
-| **repeatedFileWrites** | Warn via `additional_context` after 4 writes to the same file (`blockAfter` optional) |
-| **repeatedShellFailures** | Warn after 3 consecutive failures; **deny** identical failing command ×3 or 6 consecutive failures |
+| **repeatedFileWrites** | Warn via `additional_context` after 4 writes to the same file (`blockAfter` optional / off by default — iterative Edit/StrReplace/Write are not hard-blocked) |
+| **repeatedShellFailures** | Warn after 3 consecutive **shell** failures; **deny** identical failing shell command ×3 or 6 consecutive shell failures. Scoped to Shell only — Read/Edit failures never lock out Shell. Our own `preToolUse` denials are ignored when Cursor emits `postToolUseFailure` for them. |
 | **largeToolOutput** | Warn when output ≥ 40 000 chars |
 | **noisyCommands** | Guidance for lockfile dumps, unfiltered `git log`, verbose tests/builds |
-| **repeatedToolCalls** | Sliding window 8; warn ×3 / block ×5 (ignores read/search/list/poll) |
+| **repeatedToolCalls** | Sliding window 8; warn ×3 / block ×5 (ignores read/search/list/poll/**write**) |
 | **sessionBudget** | Warn at 120 tool calls; block at 250 |
 | **contextGrowth** | `preCompact` warnings at 75% / after many compacted turns |
 | **terminalPolling** | Warn at 10 polls; block at 15 |
 
 All hooks **fail open** (`{}\n`) on malformed stdin or unexpected errors so Cursor never wedges.
+
+**Cascade safety:** denying an unchanged `Read` (or any other tool) must not starve verification. Self-denies are tracked by `tool_use_id` / fingerprint and skipped on `postToolUseFailure`. A successful Shell call resets the shell failure streak. Writing a file clears its unchanged-read tracker so the next read is allowed.
 
 ## Configuration
 

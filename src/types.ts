@@ -92,6 +92,14 @@ export interface SessionState {
   lastFailedCommand: string | null;
   identicalCommandFailureStreak: number;
   recentToolCalls: string[];
+  /**
+   * tool_use_id values we denied in preToolUse. Cursor often emits
+   * postToolUseFailure for those denies — they must not feed the
+   * shell failure circuit breaker.
+   */
+  recentHookDenies: string[];
+  /** Fingerprints for denies when tool_use_id is absent. */
+  recentHookDenyKeys: string[];
   terminalPollCount: number;
   compactionCount: number;
   contextPeakPercent: number;
