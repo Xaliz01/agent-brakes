@@ -8,7 +8,9 @@ import type {
   SessionState,
 } from "../types.js";
 import {
+  clearFileReadTrackers,
   extractFilePath,
+  fileReadTrackKey,
   isGrepTool,
   isReadTool,
   isWriteTool,
@@ -57,7 +59,8 @@ export function evaluateExplorationPre(
   const abs = resolveAbsolute(projectRoot, rawPath, payload.cwd);
   const signature = fileSignature(abs) ?? "unknown";
   const slice = readSliceKey(payload.tool_input);
-  const existing = state.fileReads[norm];
+  const trackKey = fileReadTrackKey(norm, slice);
+  const existing = state.fileReads[trackKey];
 
   let nextCount = 1;
   if (existing && existing.signature === signature && existing.slice === slice) {
@@ -67,7 +70,7 @@ export function evaluateExplorationPre(
   }
 
   // Persist tentative count for this evaluation (caller saves state)
-  state.fileReads[norm] = { count: nextCount, signature, slice };
+  state.fileReads[trackKey] = { count: nextCount, signature, slice };
 
   const blockAt = config.explorationBudget.blockRepeatedFileReads;
   if (blockAt !== null && nextCount >= blockAt) {
@@ -111,13 +114,15 @@ export function evaluateExplorationPost(
     const rawPath = extractFilePath(payload.tool_input);
     if (rawPath) {
       const norm = normalizeFilePath(rawPath, payload.cwd);
-      const tracker = state.fileReads[norm];
+      const slice = readSliceKey(payload.tool_input);
+      const tracker = state.fileReads[fileReadTrackKey(norm, slice)];
       if (
         tracker &&
         tracker.count >= config.explorationBudget.warnRepeatedFileReads
       ) {
         const msg =
-          `Repeated read of "${norm}" (${tracker.count}x, unchanged). ` +
+          `Repeated read of "${norm}" (${tracker.count}x, unchanged` +
+          `${slice && slice !== ":" ? `, slice ${slice}` : ""}). ` +
           `Prefer recalling prior contents over re-reading.`;
         parts.push(msg);
         triggers.push({
@@ -163,8 +168,7 @@ export function evaluateExplorationPost(
     const rawPath = extractFilePath(payload.tool_input);
     if (rawPath) {
       const norm = normalizeFilePath(rawPath, payload.cwd);
-      // Writing invalidates the read tracker for this file
-      delete state.fileReads[norm];
+      clearFileReadTrackers(state.fileReads, norm);
     }
   }
 
@@ -182,5 +186,5 @@ export function resetFileReadOnWrite(
   cwd?: string,
 ): void {
   const norm = normalizeFilePath(filePath, cwd);
-  delete state.fileReads[norm];
+  clearFileReadTrackers(state.fileReads, norm);
 }

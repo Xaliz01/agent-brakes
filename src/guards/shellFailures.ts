@@ -33,15 +33,21 @@ function recordSuccess(state: SessionState): void {
   state.identicalCommandFailureStreak = 0;
 }
 
+/** True only for real shell / terminal execution events — never Read/Edit. */
+function isShellFailureScope(
+  payload: HookPayload,
+  event: string | undefined,
+): boolean {
+  if (event === "afterShellExecution") return true;
+  return isShellTool(payload.tool_name);
+}
+
 export function evaluateShellFailuresPre(
   payload: HookPayload,
   state: SessionState,
   config: BrakesConfig,
 ): { response: HookResponse; triggers: GuardTrigger[] } {
   const triggers: GuardTrigger[] = [];
-  if (!isShellTool(payload.tool_name) && payload.hook_event_name !== "preToolUse") {
-    return { response: {}, triggers };
-  }
   if (!isShellTool(payload.tool_name)) {
     return { response: {}, triggers };
   }
@@ -111,12 +117,11 @@ export function evaluateShellFailuresPost(
 ): { response: HookResponse; triggers: GuardTrigger[] } {
   const triggers: GuardTrigger[] = [];
   const event = payload.hook_event_name;
-  const isShellEvent =
-    isShellTool(payload.tool_name) ||
-    event === "afterShellExecution" ||
-    event === "postToolUseFailure";
 
-  if (!isShellEvent) return { response: {}, triggers };
+  // Critical: Read/Edit/other postToolUseFailure must NEVER feed this streak.
+  if (!isShellFailureScope(payload, event)) {
+    return { response: {}, triggers };
+  }
 
   if (event === "afterShellExecution" || isShellTool(payload.tool_name)) {
     state.shellCount += 1;
@@ -124,8 +129,12 @@ export function evaluateShellFailuresPost(
 
   const command = extractCommand(payload.tool_input, payload.command);
   const now = new Date().toISOString();
+  const isFailure =
+    failed ||
+    isShellFailureStatus(payload.status) ||
+    (event === "postToolUseFailure" && isShellTool(payload.tool_name));
 
-  if (failed || event === "postToolUseFailure" || isShellFailureStatus(payload.status)) {
+  if (isFailure) {
     recordFailure(state, command);
     if (
       state.consecutiveShellFailures === config.repeatedShellFailures.warnAfter
@@ -145,10 +154,8 @@ export function evaluateShellFailuresPost(
       };
     }
   } else if (event === "afterShellExecution" || event === "postToolUse") {
-    // Successful shell resets streak
-    if (!failed && !isShellFailureStatus(payload.status)) {
-      recordSuccess(state);
-    }
+    // Successful shell resets the streak cleanly
+    recordSuccess(state);
   }
 
   return { response: {}, triggers };

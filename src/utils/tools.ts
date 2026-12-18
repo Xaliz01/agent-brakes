@@ -57,12 +57,18 @@ const POLL_TOOLS = new Set([
   "terminal_output",
 ]);
 
-/** Tools ignored by the repeated identical tool-call sliding window. */
+/**
+ * Tools ignored by the repeated identical tool-call sliding window.
+ * Writes are excluded so legitimate iterative Edit/StrReplace/Write fixes
+ * are not hard-blocked; thrash is handled by repeatedFileWrites (warn-only
+ * by default).
+ */
 const IGNORED_FOR_REPEAT = new Set([
   ...READ_TOOLS,
   ...GREP_TOOLS,
   ...LIST_TOOLS,
   ...POLL_TOOLS,
+  ...WRITE_TOOLS,
 ]);
 
 export function normalizeToolName(toolName: string | undefined): string {
@@ -137,12 +143,70 @@ export function normalizeFilePath(filePath: string, cwd?: string): string {
   return p.replace(/\/$/, "") || p;
 }
 
+function numericField(value: unknown): string {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    if (Number.isFinite(n)) return String(n);
+    return value.trim();
+  }
+  return "";
+}
+
+/**
+ * Identity for a file read slice/range. Different chunks must not share a
+ * counter with a full-file read or with each other.
+ */
 export function readSliceKey(input: ToolInput | undefined): string {
-  const offset = input?.offset;
-  const limit = input?.limit;
-  const o = typeof offset === "number" ? offset : "";
-  const l = typeof limit === "number" ? limit : "";
-  return `${o}:${l}`;
+  if (!input) return ":";
+  const offset = numericField(input.offset);
+  const limit = numericField(input.limit);
+  const start =
+    numericField(input.start_line) ||
+    numericField(input.startLine) ||
+    numericField(input.start);
+  const end =
+    numericField(input.end_line) ||
+    numericField(input.endLine) ||
+    numericField(input.end);
+  const lineRange =
+    typeof input.line_range === "string"
+      ? input.line_range.trim()
+      : typeof input.range === "string"
+        ? input.range.trim()
+        : "";
+  if (start || end) return `lines:${start}-${end}`;
+  if (lineRange) return `range:${lineRange}`;
+  return `${offset}:${limit}`;
+}
+
+/** Composite fileReads map key: path + slice (different slices track separately). */
+export function fileReadTrackKey(normPath: string, slice: string): string {
+  return `${normPath}\u0000${slice || ":"}`;
+}
+
+export function clearFileReadTrackers(
+  fileReads: Record<string, { count: number; signature: string; slice: string }>,
+  normPath: string,
+): void {
+  delete fileReads[normPath];
+  const prefix = `${normPath}\u0000`;
+  for (const key of Object.keys(fileReads)) {
+    if (key.startsWith(prefix)) delete fileReads[key];
+  }
+}
+
+/** Short stable digest so different edit payloads do not collide. */
+function contentDigest(input: ToolInput | undefined): string {
+  if (!input) return "";
+  const parts: string[] = [];
+  for (const key of ["old_string", "new_string", "contents", "content"] as const) {
+    const value = input[key];
+    if (typeof value === "string" && value.length > 0) {
+      parts.push(`${key}:${value.length}:${value.slice(0, 64)}`);
+    }
+  }
+  return parts.join("~");
 }
 
 /** Fingerprint for repeated identical tool-call detection. */
@@ -161,7 +225,8 @@ export function toolCallFingerprint(
       : typeof input?.query === "string"
         ? input.query
         : "";
-  return `${name}|${pathKey}|${cmd}|${slice}|${pattern}`;
+  const content = contentDigest(input);
+  return `${name}|${pathKey}|${cmd}|${slice}|${pattern}|${content}`;
 }
 
 export function categorizeTool(
