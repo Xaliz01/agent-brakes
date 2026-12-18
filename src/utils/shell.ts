@@ -42,19 +42,41 @@ export function detectNoisyCommand(command: string): string | null {
     return "Unfiltered `git log` can flood context. Add `--oneline -n 20` or a path limiter.";
   }
 
-  // verbose test / build without quiet/filter
+  // verbose installs
+  if (
+    /\b(npm|pnpm|yarn|bun)\s+(i|install|ci|add)\b/i.test(cmd) &&
+    !/(--silent|--quiet|-q)\b/i.test(cmd)
+  ) {
+    return "Verbose install output can bloat context. Prefer `--silent`/`--quiet`, or pipe to `tail -n 40`.";
+  }
+
+  // verbose test / build / typecheck / format chains without quiet/filter
   const isTestOrBuild =
-    /\b(npm|pnpm|yarn|bun)\s+(test|run\s+test|run\s+build|build)\b/i.test(cmd) ||
-    /\b(pytest|jest|vitest|mocha|cargo\s+test|go\s+test|mvn\s+test|gradle\s+test)\b/i.test(
+    /\b(npm|pnpm|yarn|bun)\s+(test|run\s+test|run\s+build|build|run\s+typecheck|run\s+lint|run\s+format)\b/i.test(
+      cmd,
+    ) ||
+    /\b(pytest|jest|vitest|mocha|cargo\s+test|go\s+test|mvn\s+test|gradle\s+test|tsc|eslint|prettier)\b/i.test(
       cmd,
     );
   const hasFilter =
     /(?:^|[\s"'=])(--silent|--quiet|--reporter|-q)\b/i.test(cmd) ||
+    // Targeted single-file vitest/jest/pytest filters
     /\b(--run|tail|head|rg|grep)\b/i.test(cmd) ||
-    /\|\s*(tail|head|rg|grep)\b/i.test(cmd);
+    /\|\s*(tail|head|rg|grep)\b/i.test(cmd) ||
+    /\b(pytest|jest|vitest)\b[^\n]*\.(?:ts|tsx|js|jsx|py)\b/i.test(cmd);
 
   if (isTestOrBuild && !hasFilter) {
-    return "Verbose test/build output can bloat context. Use `--silent`/`-q`, a targeted path, or pipe to `tail -n 80`.";
+    return "Verbose test/build output can bloat context. Use `--silent`/`-q`, a targeted path/file, or pipe to `tail -n 80`.";
+  }
+
+  // Chained formatter + typecheck/test without quiet flags
+  if (
+    /&&/.test(cmd) &&
+    /\b(prettier|eslint|tsc|typecheck|lint|format)\b/i.test(cmd) &&
+    /\b(test|tsc|typecheck|lint|vitest|jest|pytest)\b/i.test(cmd) &&
+    !/(--silent|--quiet|-q)\b/i.test(cmd)
+  ) {
+    return "Chained lint/typecheck/test runs often dump huge logs. Add quiet flags, run one step at a time, or pipe to `tail`.";
   }
 
   // find without -maxdepth or head
