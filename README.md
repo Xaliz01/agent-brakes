@@ -1,2 +1,150 @@
 # agent-brakes
-Real-time guardrails and token telemetry for AI coding agents — cut input tokens in half with zero MCP overhead.
+
+Real-time guardrails and token telemetry for Cursor AI coding agents.
+
+**Zero MCP. Zero prompt rules. Hooks + local state only.**
+
+Cut wasted exploration, stop identical failing loops, and measure real token cost — without injecting anything into the model context on every turn.
+
+## Why hooks beat static prompts / MCP
+
+Long agent loops re-send growing tool history. Static “be careful” rules and MCP tool schemas add **fixed context on every request**, so cost grows roughly with (base prompt + MCP overhead) × turns — quadratic pressure as transcripts lengthen.
+
+`agent-brakes` sits **outside** the prompt:
+
+- Cursor hooks evaluate each tool call locally
+- Session state lives in `.brakes/state/`
+- Telemetry appends to `.brakes/usage.jsonl`
+- Warnings/blocks are returned only when needed via the hooks protocol
+
+No MCP server. No `.cursor/rules/*.mdc` tax. Fail-open if anything goes wrong.
+
+## Controlled A/B benchmark
+
+Same repo, same commit, same model, same cross-domain backend task, **0 MCP**:
+
+| Metric | Baseline | With agent-brakes | Change |
+| --- | ---: | ---: | ---: |
+| Total tool calls | 166 | 121 | **−27%** |
+| File reads (`Read`) | 72 | 49 | **−32%** |
+| Searches (`Grep`) | 58 | 38 | **−34%** |
+| Input tokens | 4.95M | 2.59M | **−48%** |
+| Output tokens | 46.7k | 29.2k | **−38%** |
+| Code quality | — | — | **Identical** (architecture, types, permission checks, unit tests) |
+
+## Quickstart (30 seconds)
+
+```bash
+npx agent-brakes init
+# optional: stricter repeated-read blocking
+# npx agent-brakes init --strict
+```
+
+Use Cursor as usual. Then:
+
+```bash
+npx agent-brakes report
+npx agent-brakes compare <sessionA> <sessionB>
+npx agent-brakes status
+```
+
+Local install (optional):
+
+```bash
+npm install -D agent-brakes
+npx agent-brakes init
+```
+
+`init` merges `.cursor/hooks.json` (`version: 1`), writes `.brakes/config.json`, and ensures `.brakes/state/` + `.brakes/usage.jsonl` are gitignored.
+
+## CLI
+
+| Command | Purpose |
+| --- | --- |
+| `agent-brakes init [--strict] [--force] [--dry-run]` | Install/merge Cursor hooks + config |
+| `agent-brakes hook` | Stdin Cursor payload → guards + telemetry → stdout response |
+| `agent-brakes report [--last n] [--session id] [--json]` | Aggregate sessions / cost / waste |
+| `agent-brakes compare <A> <B> [--json]` | Side-by-side A/B with deltas |
+| `agent-brakes status` | Hook install + config + session count |
+| `agent-brakes uninstall` | Remove only agent-brakes hook entries |
+
+Bin aliases: `agent-brakes` and `brakes`.
+
+Debug: `AGENT_BRAKES_DEBUG=1` or `"debug": true` in `.brakes/config.json` → `.brakes/state/debug.log`.
+
+### Token accounting (important)
+
+Each `stop` event is one turn. `report` **sums** `inputTokens`, `outputTokens`, and `cacheReadTokens` across every `stop` in a conversation. Follow-up turns never overwrite earlier totals. Token fields on non-`stop` events are ignored.
+
+Estimated **$** cost uses fresh input (`max(0, input − cacheRead)`), cache-read, and output tokens against a built-in pricing table (Claude / GPT / Gemini / Grok) plus `.brakes/config.json` overrides.
+
+## Guardrails (v0.1)
+
+| Guard | Default behavior |
+| --- | --- |
+| **explorationBudget** | Warn at 30 reads / 10 greps; warn at 3 unchanged re-reads; **block** at 4 (strict: 3) same file+slice while `mtime:size` unchanged |
+| **repeatedFileWrites** | Warn via `additional_context` after 4 writes to the same file (`blockAfter` optional) |
+| **repeatedShellFailures** | Warn after 3 consecutive failures; **deny** identical failing command ×3 or 6 consecutive failures |
+| **largeToolOutput** | Warn when output ≥ 40 000 chars |
+| **noisyCommands** | Guidance for lockfile dumps, unfiltered `git log`, verbose tests/builds |
+| **repeatedToolCalls** | Sliding window 8; warn ×3 / block ×5 (ignores read/search/list/poll) |
+| **sessionBudget** | Warn at 120 tool calls; block at 250 |
+| **contextGrowth** | `preCompact` warnings at 75% / after many compacted turns |
+| **terminalPolling** | Warn at 10 polls; block at 15 |
+
+All hooks **fail open** (`{}\n`) on malformed stdin or unexpected errors so Cursor never wedges.
+
+## Configuration
+
+`.brakes/config.json` (written by `init`):
+
+```json
+{
+  "debug": false,
+  "explorationBudget": {
+    "warnAtReads": 30,
+    "warnAtGreps": 10,
+    "warnRepeatedFileReads": 3,
+    "blockRepeatedFileReads": 4
+  },
+  "repeatedFileWrites": { "warnAfter": 4, "blockAfter": null },
+  "repeatedShellFailures": {
+    "warnAfter": 3,
+    "blockIdenticalAfter": 3,
+    "blockAfter": 6
+  },
+  "largeToolOutput": { "warnAtChars": 40000 },
+  "noisyCommands": { "enabled": true },
+  "repeatedToolCalls": { "windowSize": 8, "warnAfter": 3, "blockAfter": 5 },
+  "sessionBudget": { "warnAtToolCalls": 120, "blockAtToolCalls": 250 },
+  "contextGrowth": { "warnAtPercent": 75, "maxCompactions": 4 },
+  "terminalPolling": { "warnAfter": 10, "blockAfter": 15 },
+  "pricing": {},
+  "fallbackPricing": {
+    "inputPerMillion": 3,
+    "cacheReadPerMillion": 0.3,
+    "outputPerMillion": 15
+  }
+}
+```
+
+Set `blockRepeatedFileReads` to `null` to disable unchanged-read blocking.
+
+## How it works
+
+1. `init` registers one unified command per hook event: `npx -y agent-brakes hook` (or the local `node_modules/.bin/agent-brakes hook` when installed).
+2. On each event, Cursor sends JSON on stdin (`hook_event_name`, `conversation_id`, tool fields, token fields on `stop`, …).
+3. `hook` resolves the project root, loads `.brakes/config.json`, updates `.brakes/state/<conversation>.json`, appends `.brakes/usage.jsonl`, and prints a hooks response:
+   - deny: `{ "permission": "deny", "user_message": "...", "agent_message": "..." }`
+   - warn (`postToolUse`): `{ "additional_context": "..." }`
+   - warn (`preCompact`): `{ "user_message": "..." }`
+   - allow: `{}`
+
+## Requirements
+
+- Node.js ≥ 18
+- Cursor hooks (`version: 1`)
+
+## License
+
+MIT

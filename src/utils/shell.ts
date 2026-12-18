@@ -1,0 +1,81 @@
+/** Normalize shell commands for identical-failure matching. */
+export function normalizeCommand(command: string): string {
+  return command
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/\\\n/g, " ");
+}
+
+/**
+ * Detect noisy / unbounded shell commands that tend to flood context.
+ * Returns a short guidance string when noisy, otherwise null.
+ */
+export function detectNoisyCommand(command: string): string | null {
+  const cmd = command.trim();
+  if (!cmd) return null;
+  const lower = cmd.toLowerCase();
+
+  // cat / type of huge lockfiles or generated artifacts
+  if (
+    /\b(cat|type|Get-Content)\b/i.test(cmd) &&
+    /(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|composer\.lock|Cargo\.lock|poetry\.lock|bun\.lockb?|go\.sum|uv\.lock)/i.test(
+      cmd,
+    )
+  ) {
+    return "Avoid dumping lockfiles into context. Prefer targeted reads (head/tail) or package-manager queries.";
+  }
+
+  // cat of large source/log files without head/tail
+  if (
+    /\bcat\b/i.test(cmd) &&
+    !/\b(head|tail|less|more|rg|grep|wc)\b/i.test(cmd) &&
+    /\.(log|txt|json|sql|csv|out|err)(\s|$|"|')/i.test(cmd)
+  ) {
+    return "Large file dump detected. Prefer `tail -n 80`, `head`, or ripgrep instead of full `cat`.";
+  }
+
+  // unfiltered git log / git show dumps
+  if (
+    /\bgit\s+log\b/i.test(cmd) &&
+    !/(-n\s*\d+|--max-count|--oneline|-p\b)/i.test(cmd)
+  ) {
+    return "Unfiltered `git log` can flood context. Add `--oneline -n 20` or a path limiter.";
+  }
+
+  // verbose test / build without quiet/filter
+  const isTestOrBuild =
+    /\b(npm|pnpm|yarn|bun)\s+(test|run\s+test|run\s+build|build)\b/i.test(cmd) ||
+    /\b(pytest|jest|vitest|mocha|cargo\s+test|go\s+test|mvn\s+test|gradle\s+test)\b/i.test(
+      cmd,
+    );
+  const hasFilter =
+    /(?:^|[\s"'=])(--silent|--quiet|--reporter|-q)\b/i.test(cmd) ||
+    /\b(--run|tail|head|rg|grep)\b/i.test(cmd) ||
+    /\|\s*(tail|head|rg|grep)\b/i.test(cmd);
+
+  if (isTestOrBuild && !hasFilter) {
+    return "Verbose test/build output can bloat context. Use `--silent`/`-q`, a targeted path, or pipe to `tail -n 80`.";
+  }
+
+  // find without -maxdepth or head
+  if (
+    /\bfind\b/i.test(cmd) &&
+    !/(-maxdepth|head|tail|\|\s*rg)/i.test(lower)
+  ) {
+    return "Unbounded `find` can return huge listings. Add `-maxdepth` or pipe to `head`/`rg`.";
+  }
+
+  return null;
+}
+
+export function isShellFailureStatus(status: string | undefined): boolean {
+  if (!status) return false;
+  const s = status.toLowerCase();
+  return (
+    s === "error" ||
+    s === "failed" ||
+    s === "failure" ||
+    s === "non-zero" ||
+    s === "nonzero"
+  );
+}
