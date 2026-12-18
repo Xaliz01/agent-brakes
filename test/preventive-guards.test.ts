@@ -15,7 +15,7 @@ import {
   isNoisyReadTarget,
 } from "../dist/guards/unboundedRead.js";
 import { evaluateGuards } from "../dist/guards/index.js";
-import { detectNoisyCommand } from "../dist/utils/shell.js";
+import { detectNoisyCommand, noisyCommandPattern } from "../dist/utils/shell.js";
 
 test("hasBoundedReadSlice detects offset/limit/line ranges", () => {
   assert.equal(hasBoundedReadSlice(undefined), false);
@@ -170,6 +170,115 @@ test("verboseShell preToolUse warns before noisy commands", () => {
   );
 });
 
+test("verboseShell warns at most once per command pattern per session", () => {
+  const root = makeTempProject();
+  const config = defaultConfig(false);
+  const state = createEmptyState("sess-verbose-dedupe");
+
+  const first = runGuard(
+    {
+      hook_event_name: "preToolUse",
+      tool_name: "Shell",
+      tool_use_id: "tu-a",
+      tool_input: { command: "npm test" },
+    },
+    { root, state, config },
+  );
+  assert.ok(first.triggers.some((t) => t.rule === "verboseShell.warn"));
+
+  const second = runGuard(
+    {
+      hook_event_name: "preToolUse",
+      tool_name: "Shell",
+      tool_use_id: "tu-b",
+      tool_input: { command: "npm test -- --runInBand" },
+    },
+    { root, state, config },
+  );
+  assert.equal(second.response.additional_context, undefined);
+  assert.ok(!second.triggers.some((t) => t.rule.startsWith("verboseShell")));
+
+  // Different pattern family can still warn once
+  const install = runGuard(
+    {
+      hook_event_name: "preToolUse",
+      tool_name: "Shell",
+      tool_use_id: "tu-c",
+      tool_input: { command: "npm install" },
+    },
+    { root, state, config },
+  );
+  assert.ok(install.triggers.some((t) => t.rule === "verboseShell.warn"));
+});
+
+test("unboundedRead warns once per file until modified", () => {
+  const root = makeTempProject();
+  const lines = Array.from({ length: 800 }, (_, i) => `line-${i}`).join("\n") + "\n";
+  writeFile(root, "src/huge.ts", lines);
+  const config = defaultConfig(false);
+  // Explicit thresholds so the test is stable if defaults change
+  config.unboundedRead.maxLines = 700;
+  config.unboundedRead.maxBytes = 30_000;
+  const state = createEmptyState("sess-read-dedupe");
+
+  const first = runGuard(
+    {
+      hook_event_name: "preToolUse",
+      tool_name: "Read",
+      tool_input: { path: "src/huge.ts" },
+    },
+    { root, state, config },
+  );
+  assert.ok(first.triggers.some((t) => t.rule === "unboundedRead.warn"));
+
+  const second = runGuard(
+    {
+      hook_event_name: "preToolUse",
+      tool_name: "Read",
+      tool_input: { path: "src/huge.ts" },
+    },
+    { root, state, config },
+  );
+  assert.equal(second.response.additional_context, undefined);
+  assert.ok(!second.triggers.some((t) => t.rule.startsWith("unboundedRead")));
+
+  // Modify file → warn again
+  writeFile(root, "src/huge.ts", lines + "extra\n");
+  // Ensure mtime advances
+  const abs = path.join(root, "src/huge.ts");
+  const st = fs.statSync(abs);
+  fs.utimesSync(abs, st.atime, new Date(st.mtimeMs + 2000));
+
+  const third = runGuard(
+    {
+      hook_event_name: "preToolUse",
+      tool_name: "Read",
+      tool_input: { path: "src/huge.ts" },
+    },
+    { root, state, config },
+  );
+  assert.ok(third.triggers.some((t) => t.rule === "unboundedRead.warn"));
+});
+
+test("default unboundedRead thresholds do not fire on ~600-line medium files", () => {
+  const root = makeTempProject();
+  const lines = Array.from({ length: 600 }, (_, i) => `line-${i}`).join("\n") + "\n";
+  writeFile(root, "src/medium.ts", lines);
+  const config = defaultConfig(false);
+  assert.equal(config.unboundedRead.maxLines, 700);
+  assert.equal(config.unboundedRead.maxBytes, 30_000);
+  const state = createEmptyState("sess-medium");
+  const r = runGuard(
+    {
+      hook_event_name: "preToolUse",
+      tool_name: "Read",
+      tool_input: { path: "src/medium.ts" },
+    },
+    { root, state, config },
+  );
+  assert.ok(!r.triggers.some((t) => t.rule.startsWith("unboundedRead")));
+});
+
 test("verboseShell does not warn for quiet/targeted commands", () => {
   const root = makeTempProject();
   const config = defaultConfig(false);
@@ -233,6 +342,9 @@ test("detectNoisyCommand covers installs and chained lint/test", () => {
     /quiet|Chained|Verbose/i,
   );
   assert.equal(detectNoisyCommand("find src -maxdepth 2"), null);
+  assert.equal(noisyCommandPattern("npm test"), "test-suite");
+  assert.equal(noisyCommandPattern("npm test --silent"), "test-suite");
+  assert.equal(noisyCommandPattern("npm install lodash"), "pkg-install");
 });
 
 test("countFileLines counts newlines fail-open", () => {

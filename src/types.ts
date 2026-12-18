@@ -105,6 +105,11 @@ export interface SessionState {
    * (dedupe afterShellExecution vs postToolUse for the same command).
    */
   recentOutputWarnKeys: string[];
+  /**
+   * Unbounded-read warn dedupe: normalized path → file signature (mtime:size).
+   * Same file only warns once per session until the file changes.
+   */
+  unboundedReadWarns: Record<string, string>;
   terminalPollCount: number;
   compactionCount: number;
   contextPeakPercent: number;
@@ -150,9 +155,9 @@ export interface NoisyCommandsConfig {
 /** Preventive preToolUse guard for unbounded large/noisy file Reads. */
 export interface UnboundedReadConfig {
   enabled: boolean;
-  /** Warn when an unbounded Read exceeds this many lines (default 500). */
+  /** Warn when an unbounded Read exceeds this many lines (default 700). */
   maxLines: number;
-  /** Warn when an unbounded Read exceeds this many bytes (default 25_000). */
+  /** Warn when an unbounded Read exceeds this many bytes (default 30_000). */
   maxBytes: number;
   /** When true, deny instead of warn (default false). */
   block: boolean;

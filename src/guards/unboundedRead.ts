@@ -56,6 +56,16 @@ function resolveAbsolute(
   return path.resolve(base, filePath);
 }
 
+function fileSignature(absolutePath: string): string | null {
+  try {
+    const st = fs.statSync(absolutePath);
+    if (!st.isFile()) return null;
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Count newlines without loading huge files into a single string when possible.
  * Fail-open: returns null on error.
@@ -108,11 +118,12 @@ function fileSizeBytes(absolutePath: string): number | null {
 /**
  * preToolUse: warn (or optionally block) when an unbounded Read targets a
  * noisy/generated file or a large file that would dump into context.
+ * Same path only warns once per session until the file changes.
  * Fail-open on missing/unreadable files.
  */
 export function evaluateUnboundedReadPre(
   payload: HookPayload,
-  _state: SessionState,
+  state: SessionState,
   config: BrakesConfig,
   projectRoot: string,
 ): { response: HookResponse; triggers: GuardTrigger[] } {
@@ -165,6 +176,14 @@ export function evaluateUnboundedReadPre(
   if (!reason) {
     return { response: {}, triggers };
   }
+
+  // Session dedupe: same file + unchanged signature → skip repeat warn
+  const signature = fileSignature(abs) ?? (noisy ? "noisy" : "unknown");
+  const prior = state.unboundedReadWarns[norm];
+  if (prior === signature) {
+    return { response: {}, triggers };
+  }
+  state.unboundedReadWarns[norm] = signature;
 
   const action = cfg.block === true ? "block" : "warn";
   const trigger: GuardTrigger = {

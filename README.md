@@ -94,10 +94,12 @@ Node: repository ships `.nvmrc` with `20` (engines: `node >= 18`).
 
 ### Project map (`agent-brakes map`)
 
-Static repo orientation with **zero MCP overhead**. Scans the tree (respects `.gitignore`, skips `node_modules` / `dist` / lockfiles / binaries), then writes a budget-capped Cursor rule:
+Static repo orientation with **zero MCP overhead**. Scans the tree (respects `.gitignore`, skips `node_modules` / `dist` / lockfiles / binaries / `migrations` / `seeds` / `fixtures` / `__mocks__` / `generated` / `snapshots`), then writes a budget-capped Cursor rule:
 
 - Default out: `.cursor/rules/agent-brakes-map.mdc` with `alwaysApply: true`
 - Includes layout, key `package.json` scripts, and lightweight symbol/entry extraction (TS/JS/Python/Go/Rust heuristics — no AST deps)
+- Modules grouped by parent directory (short filenames); ≤5 symbols per file (+ `…`)
+- Fair round-robin budget across workspace areas (`apps/*`, `services/*`, `packages/*`, top-level `src`, …) so one large folder cannot starve the rest
 - Default budget ~8 000 chars (~2k tokens); override with `--max-chars` or `--budget <tokens>`
 - Deterministic output for clean git diffs
 - `init` generates it by default; `--no-map` skips; `--dry-run` prints what would be written
@@ -115,8 +117,8 @@ Estimated **$** cost uses fresh input (`max(0, input − cacheRead)`), cache-rea
 | Guard | Default behavior |
 | --- | --- |
 | **explorationBudget** | Warn at 30 reads / 10 greps; warn at 3 unchanged re-reads of the **same file+slice** (`offset`/`limit`/line-range). Default: **warn-only** (`blockRepeatedFileReads: null`). `--strict` hard-blocks at 3. |
-| **unboundedRead** | **preToolUse** warn when an unbounded `Read` targets a noisy/generated file (lockfiles, `*.min.js`, `*.map`, …) or exceeds `maxLines` (500) / `maxBytes` (25 KB). Bounded `offset`/`limit` reads are allowed. Warn-only by default (`block: false`). |
-| **verboseShell** | **preToolUse** warn before unfiltered/unquiet tests, builds, installs, `find`, lockfile `cat`, etc. Suggests quiet flags / targeted paths. Warn-only by default (`block: false`). Deduped with post-tool noisy warnings. |
+| **unboundedRead** | **preToolUse** warn when an unbounded `Read` targets a noisy/generated file (lockfiles, `*.min.js`, `*.map`, …) or exceeds `maxLines` (700) / `maxBytes` (30 KB). Same file warns once per session until modified. Bounded `offset`/`limit` reads are allowed. Warn-only by default (`block: false`). |
+| **verboseShell** | **preToolUse** warn before unfiltered/unquiet tests, builds, installs, `find`, lockfile `cat`, etc. At most once per command *pattern* per session (no spam on repeated `npm test`). Deduped with post-tool noisy warnings. Warn-only by default (`block: false`). |
 | **repeatedFileWrites** | Warn via `additional_context` after 4 writes to the same file (`blockAfter` optional / off by default — iterative Edit/StrReplace/Write are not hard-blocked) |
 | **repeatedShellFailures** | Warn after 3 consecutive **shell** failures; **deny** identical failing shell command ×3 or 6 consecutive shell failures. Scoped to Shell only — Read/Edit failures never lock out Shell. Our own `preToolUse` denials are ignored when Cursor emits `postToolUseFailure` for them. |
 | **largeToolOutput** | Warn when output ≥ 40 000 chars |
@@ -146,8 +148,8 @@ All hooks **fail open** (`{}\n`) on malformed stdin or unexpected errors so Curs
   },
   "unboundedRead": {
     "enabled": true,
-    "maxLines": 500,
-    "maxBytes": 25000,
+    "maxLines": 700,
+    "maxBytes": 30000,
     "block": false
   },
   "verboseShell": {

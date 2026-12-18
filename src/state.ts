@@ -22,6 +22,7 @@ export function createEmptyState(conversationId: string): SessionState {
     recentHookDenies: [],
     recentHookDenyKeys: [],
     recentOutputWarnKeys: [],
+    unboundedReadWarns: {},
     terminalPollCount: 0,
     compactionCount: 0,
     contextPeakPercent: 0,
@@ -53,6 +54,7 @@ export function loadState(
       recentHookDenies: parsed.recentHookDenies ?? [],
       recentHookDenyKeys: parsed.recentHookDenyKeys ?? [],
       recentOutputWarnKeys: parsed.recentOutputWarnKeys ?? [],
+      unboundedReadWarns: parsed.unboundedReadWarns ?? {},
       guardTriggers: parsed.guardTriggers ?? [],
     };
   } catch {

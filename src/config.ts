@@ -141,8 +141,8 @@ export function defaultConfig(strict = false): BrakesConfig {
     },
     unboundedRead: {
       enabled: true,
-      maxLines: 500,
-      maxBytes: 25_000,
+      maxLines: 700,
+      maxBytes: 30_000,
       block: false,
     },
     verboseShell: {

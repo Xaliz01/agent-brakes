@@ -1,4 +1,6 @@
-import type { RepoScan } from "./scan.js";
+import path from "node:path";
+import type { FileSymbols, RepoScan } from "./scan.js";
+import { MAP_SYMBOL_DISPLAY_CAP } from "./symbols.js";
 
 /** Approx chars per token for budget math (conservative). */
 export const CHARS_PER_TOKEN = 4;
@@ -17,9 +19,118 @@ alwaysApply: true
 
 `;
 
-function truncateList(items: string[], max: number): { lines: string[]; omitted: number } {
-  if (items.length <= max) return { lines: items, omitted: 0 };
-  return { lines: items.slice(0, max), omitted: items.length - max };
+/** Top-level monorepo / source roots that get a second path segment as the area. */
+const WORKSPACE_ROOTS = new Set([
+  "apps",
+  "packages",
+  "services",
+  "libs",
+  "lib",
+  "modules",
+  "projects",
+  "crates",
+]);
+
+/**
+ * Stable workspace/area key for fair budget allocation.
+ * e.g. apps/web, services/api, packages/core, src, scripts.
+ */
+export function workspaceArea(relPosix: string): string {
+  const parts = relPosix.split("/").filter(Boolean);
+  if (parts.length === 0) return ".";
+  if (WORKSPACE_ROOTS.has(parts[0]!) && parts.length >= 2) {
+    return `${parts[0]}/${parts[1]}`;
+  }
+  return parts[0]!;
+}
+
+function parentDir(relPosix: string): string {
+  const dir = path.posix.dirname(relPosix);
+  return dir === "." ? "" : dir;
+}
+
+function formatSymbols(symbols: string[]): string {
+  if (symbols.length === 0) return "";
+  const shown = symbols.slice(0, MAP_SYMBOL_DISPLAY_CAP);
+  const more = symbols.length > MAP_SYMBOL_DISPLAY_CAP;
+  return ` — ${shown.join(", ")}${more ? ", …" : ""}`;
+}
+
+function fileLine(file: FileSymbols): string {
+  const base = path.posix.basename(file.path);
+  return `  - \`${base}\`${formatSymbols(file.symbols)}`;
+}
+
+/**
+ * Round-robin select files across workspace areas so one large folder
+ * cannot monopolize the map. Deterministic: areas sorted, files already
+ * priority-sorted within each area.
+ */
+export function selectFilesFairly(
+  files: FileSymbols[],
+  maxFiles: number,
+): FileSymbols[] {
+  if (files.length === 0 || maxFiles <= 0) return [];
+
+  const byArea = new Map<string, FileSymbols[]>();
+  for (const file of files) {
+    const area = workspaceArea(file.path);
+    const list = byArea.get(area);
+    if (list) list.push(file);
+    else byArea.set(area, [file]);
+  }
+
+  const areas = [...byArea.keys()].sort((a, b) => a.localeCompare(b));
+  // Each area's list is already in scan priority order; keep that order.
+  const queues = areas.map((a) => [...(byArea.get(a) ?? [])]);
+  const selected: FileSymbols[] = [];
+  let progressed = true;
+  while (selected.length < maxFiles && progressed) {
+    progressed = false;
+    for (const q of queues) {
+      if (selected.length >= maxFiles) break;
+      const next = q.shift();
+      if (!next) continue;
+      selected.push(next);
+      progressed = true;
+    }
+  }
+  return selected;
+}
+
+/**
+ * Group selected files by parent directory for compact output.
+ */
+export function formatModuleGroups(files: FileSymbols[]): string[] {
+  if (files.length === 0) return ["- (no source symbols extracted)"];
+
+  const byDir = new Map<string, FileSymbols[]>();
+  for (const file of files) {
+    const dir = parentDir(file.path);
+    const list = byDir.get(dir);
+    if (list) list.push(file);
+    else byDir.set(dir, [file]);
+  }
+
+  const dirs = [...byDir.keys()].sort((a, b) => a.localeCompare(b));
+  const lines: string[] = [];
+  for (const dir of dirs) {
+    const group = byDir.get(dir)!;
+    group.sort((a, b) => {
+      if (b.priority !== a.priority) return b.priority - a.priority;
+      return a.path.localeCompare(b.path);
+    });
+    const label = dir === "" ? "." : dir;
+    lines.push(`- \`${label}/\``);
+    for (const file of group) {
+      lines.push(fileLine(file));
+    }
+  }
+  return lines;
+}
+
+function measure(frontAndHeader: string, moduleLines: string[], footer: string[]): number {
+  return `${frontAndHeader}${moduleLines.join("\n")}\n${footer.join("\n")}`.length;
 }
 
 /**
@@ -67,47 +178,68 @@ export function formatRepoMap(scan: RepoScan, options: FormatMapOptions): string
     }
   }
   sections.push("");
-
-  // Modules / symbols — fill remaining budget
   sections.push("## Modules");
-  let body = `${MDC_FRONTMATTER}${sections.join("\n")}`;
-  const moduleLines: string[] = [];
-  let omittedFiles = 0;
-
-  for (const file of scan.files) {
-    const sym =
-      file.symbols.length > 0 ? ` — ${file.symbols.join(", ")}` : "";
-    const line = `- \`${file.path}\`${sym}`;
-    const candidate = `${body}${moduleLines.concat(line, "").join("\n")}`;
-    if (candidate.length > maxChars) {
-      omittedFiles = scan.files.length - moduleLines.length;
-      break;
-    }
-    moduleLines.push(line);
-  }
-
-  if (moduleLines.length === 0 && scan.files.length > 0) {
-    // Always try to include at least a summary if budget is tiny
-    moduleLines.push(`- (${scan.files.length} source files; budget too small for detail)`);
-  } else if (moduleLines.length === 0) {
-    moduleLines.push("- (no source symbols extracted)");
-  }
-
-  sections.push(...moduleLines);
-  if (omittedFiles > 0) {
-    sections.push(
-      `- … +${omittedFiles} more files omitted (budget). Use Grep/Read with offset/limit for detail.`,
-    );
-  }
   sections.push("");
-  sections.push(
+
+  const header = `${MDC_FRONTMATTER}${sections.join("\n")}`;
+  const footerBase = [
+    "",
     `_Scan: ${scan.scannedFiles} files considered, ${scan.skippedDirs} dirs skipped._`,
-  );
-  sections.push("");
+    "",
+  ];
 
-  let out = `${MDC_FRONTMATTER}${sections.join("\n")}`;
+  // Fair selection: pick enough candidates, then shrink until under budget
+  const candidates = selectFilesFairly(scan.files, Math.min(scan.files.length, 400));
+  let selected = candidates;
+  let moduleLines = formatModuleGroups(selected);
+  let omitted = Math.max(0, scan.files.length - selected.length);
 
-  // Hard cap: trim module section if somehow still over (pathological)
+  const footerWithOmit = (n: number): string[] => {
+    if (n <= 0) return footerBase;
+    return [
+      `- … +${n} more files omitted (budget). Use Grep/Read with offset/limit for detail.`,
+      ...footerBase,
+    ];
+  };
+
+  // Binary-search style shrink by dropping trailing fair-selected files
+  while (
+    selected.length > 0 &&
+    measure(header, moduleLines, footerWithOmit(omitted)) > maxChars
+  ) {
+    const nextLen = Math.max(0, selected.length - Math.max(1, Math.ceil(selected.length * 0.15)));
+    selected = candidates.slice(0, nextLen);
+    // Re-fair-select from the prefix of candidates? Candidates are already fair-ordered.
+    moduleLines = formatModuleGroups(selected);
+    omitted = Math.max(0, scan.files.length - selected.length);
+    if (nextLen === 0) break;
+  }
+
+  // If still over (tiny budget), collapse to a one-liner
+  if (
+    selected.length === 0 &&
+    scan.files.length > 0 &&
+    measure(header, ["- (modules omitted; budget too small)"], footerBase) <= maxChars
+  ) {
+    moduleLines = ["- (modules omitted; budget too small)"];
+    omitted = scan.files.length;
+  } else if (selected.length === 0 && scan.files.length === 0) {
+    moduleLines = ["- (no source symbols extracted)"];
+    omitted = 0;
+  }
+
+  // Final tighten: drop last files one-by-one if still over
+  while (
+    selected.length > 0 &&
+    measure(header, moduleLines, footerWithOmit(omitted)) > maxChars
+  ) {
+    selected = selected.slice(0, -1);
+    moduleLines = formatModuleGroups(selected);
+    omitted = Math.max(0, scan.files.length - selected.length);
+  }
+
+  let out = `${header}${moduleLines.join("\n")}\n${footerWithOmit(omitted).join("\n")}`;
+
   if (out.length > maxChars) {
     const keep = maxChars - 80;
     out = `${out.slice(0, Math.max(0, keep)).replace(/\s+\S*$/, "")}\n\n_…truncated to budget._\n`;
@@ -132,5 +264,3 @@ export function budgetToMaxChars(
   }
   return DEFAULT_MAX_CHARS;
 }
-
-export { truncateList };

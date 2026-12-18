@@ -45,6 +45,14 @@ const ALWAYS_SKIP_DIRS = new Set([
   "venv",
   "target", // Rust
   "Pods",
+  // Low-orientation noise (migrations, fixtures, generated artifacts)
+  "migrations",
+  "seeds",
+  "fixtures",
+  "__mocks__",
+  "generated",
+  "snapshots",
+  "__snapshots__",
 ]);
 
 const ALWAYS_SKIP_FILES = new Set([

@@ -7,6 +7,49 @@ export function normalizeCommand(command: string): string {
 }
 
 /**
+ * Coarse pattern key for rate-limiting verboseShell pre-warnings.
+ * Same family of command (e.g. any unfiltered `npm test`) shares one key.
+ */
+export function noisyCommandPattern(command: string): string {
+  const cmd = normalizeCommand(command);
+  const lower = cmd.toLowerCase();
+
+  if (/\b(cat|type|get-content)\b/i.test(cmd) && /\block\b/i.test(lower)) {
+    return "cat-lockfile";
+  }
+  if (/\bcat\b/i.test(cmd)) return "cat-large";
+  if (/\bgit\s+log\b/i.test(cmd)) return "git-log";
+  if (/\b(npm|pnpm|yarn|bun)\s+(i|install|ci|add)\b/i.test(cmd)) {
+    return "pkg-install";
+  }
+  if (
+    /\b(npm|pnpm|yarn|bun)\s+(test|run\s+test)\b/i.test(cmd) ||
+    /\b(pytest|jest|vitest|mocha)\b/i.test(cmd)
+  ) {
+    return "test-suite";
+  }
+  if (
+    /\b(npm|pnpm|yarn|bun)\s+(build|run\s+build|run\s+typecheck|run\s+lint|run\s+format)\b/i.test(
+      cmd,
+    ) ||
+    /\b(tsc|eslint|prettier)\b/i.test(cmd)
+  ) {
+    return "build-lint";
+  }
+  if (/\b(cargo\s+test|go\s+test|mvn\s+test|gradle\s+test)\b/i.test(cmd)) {
+    return "test-suite";
+  }
+  if (/&&/.test(cmd) && /\b(lint|typecheck|test|tsc|eslint)\b/i.test(cmd)) {
+    return "chained-verify";
+  }
+  if (/\bfind\b/i.test(cmd)) return "find-tree";
+
+  // Fallback: first two tokens (stable, short)
+  const tokens = lower.split(/\s+/).slice(0, 2);
+  return tokens.join(" ") || "shell";
+}
+
+/**
  * Detect noisy / unbounded shell commands that tend to flood context.
  * Returns a short guidance string when noisy, otherwise null.
  */

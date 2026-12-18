@@ -12,6 +12,11 @@ import {
   DEFAULT_MAX_CHARS,
 } from "../dist/map/index.js";
 import {
+  formatModuleGroups,
+  selectFilesFairly,
+  workspaceArea,
+} from "../dist/map/format.js";
+import {
   generateMapRule,
   mapRulePath,
   readMapAlwaysApply,
@@ -22,7 +27,8 @@ import {
 import { initBrakes, uninstallBrakes } from "../dist/init.js";
 import { setGuardsEnabled } from "../dist/config.js";
 import { loadGitIgnore, shouldSkipPath } from "../dist/map/gitignore.js";
-import { extractSymbols } from "../dist/map/symbols.js";
+import { extractSymbols, MAP_SYMBOL_DISPLAY_CAP } from "../dist/map/symbols.js";
+import type { FileSymbols } from "../dist/map/scan.js";
 
 function runCli(
   args: string[],
@@ -108,6 +114,16 @@ function seedMonorepo(root: string): void {
   writeFile(root, "services/api/main.go", `package main\nfunc Listen() {}\ntype Server struct{}\n`);
   writeFile(root, "scripts/util.py", `def run_job():\n    pass\n\nclass Worker:\n    pass\n`);
   writeFile(root, "crates/demo/src/lib.rs", `pub fn greet() {}\npub struct Demo;\n`);
+  // Low-orientation noise that must not consume map budget
+  for (let i = 0; i < 12; i++) {
+    writeFile(
+      root,
+      `migrations/${String(i).padStart(3, "0")}_change.js`,
+      `export function up${i}() {}\n`,
+    );
+  }
+  writeFile(root, "fixtures/sample.ts", `export function fixture() {}\n`);
+  writeFile(root, "generated/api.ts", `export function gen() {}\n`);
 }
 
 test("scanRepo respects gitignore and skips noisy dirs/files", () => {
@@ -120,6 +136,9 @@ test("scanRepo respects gitignore and skips noisy dirs/files", () => {
   assert.ok(!paths.some((p) => p.includes("node_modules")));
   assert.ok(!paths.some((p) => p.includes("dist/")));
   assert.ok(!paths.some((p) => p.includes("secret-local")));
+  assert.ok(!paths.some((p) => p.includes("migrations/")));
+  assert.ok(!paths.some((p) => p.includes("fixtures/")));
+  assert.ok(!paths.some((p) => p.includes("generated/")));
   assert.ok(!scan.packages.some((p) => p.path.includes("node_modules")));
 
   const layoutPaths = scan.layout.map((l) => l.path);
@@ -150,10 +169,119 @@ test("formatRepoMap is deterministic and budget-capped", () => {
   assert.ok(a.startsWith("---\n"));
   assert.match(a, /alwaysApply:\s*true/);
   assert.ok(a.length <= 2500);
+  // Directory-grouped compact lines (basename under a parent dir header)
+  assert.match(a, /^- `[^`]+\/`$/m);
+  assert.match(a, /^ {2}- `[^`/]+`/m);
+  assert.ok(!a.includes("migrations/"));
 
   const tiny = formatRepoMap(scan, { maxChars: 900 });
   assert.ok(tiny.length <= 900);
   assert.match(tiny, /budget|omitted|truncated|Modules/i);
+});
+
+test("formatModuleGroups uses short filenames and caps symbols", () => {
+  const many = Array.from({ length: 8 }, (_, i) => `sym${i}`);
+  const files: FileSymbols[] = [
+    {
+      path: "services/api/src/domain/user.ts",
+      symbols: many,
+      priority: 100,
+    },
+    {
+      path: "services/api/src/domain/order.ts",
+      symbols: ["Order"],
+      priority: 90,
+    },
+  ];
+  const lines = formatModuleGroups(files);
+  assert.ok(lines.some((l) => l === "- `services/api/src/domain/`"));
+  assert.ok(lines.some((l) => l.startsWith("  - `user.ts`")));
+  assert.ok(!lines.some((l) => l.includes("`services/api/src/domain/user.ts`")));
+  const userLine = lines.find((l) => l.includes("`user.ts`"))!;
+  const shown = userLine.split(" — ")[1] ?? "";
+  assert.ok(shown.includes("…"));
+  assert.ok(shown.split(", ").length <= MAP_SYMBOL_DISPLAY_CAP + 1);
+});
+
+test("selectFilesFairly round-robins across workspace areas", () => {
+  const files: FileSymbols[] = [];
+  for (let i = 0; i < 20; i++) {
+    files.push({
+      path: `services/api/src/domain/f${i}.ts`,
+      symbols: [`A${i}`],
+      priority: 100 - i,
+    });
+  }
+  for (let i = 0; i < 3; i++) {
+    files.push({
+      path: `apps/web/lib/u${i}.ts`,
+      symbols: [`W${i}`],
+      priority: 80,
+    });
+  }
+  files.push({
+    path: "packages/core/src/index.ts",
+    symbols: ["createClient"],
+    priority: 90,
+  });
+
+  assert.equal(workspaceArea("services/api/src/domain/f0.ts"), "services/api");
+  assert.equal(workspaceArea("apps/web/lib/u0.ts"), "apps/web");
+  assert.equal(workspaceArea("packages/core/src/index.ts"), "packages/core");
+
+  const selected = selectFilesFairly(files, 9);
+  const areas = new Set(selected.map((f) => workspaceArea(f.path)));
+  assert.ok(areas.has("services/api"));
+  assert.ok(areas.has("apps/web"));
+  assert.ok(areas.has("packages/core"));
+  // Round-robin until areas exhaust: web(3) + core(1) fill first; api takes the rest
+  assert.equal(
+    selected.filter((f) => workspaceArea(f.path) === "apps/web").length,
+    3,
+  );
+  assert.equal(
+    selected.filter((f) => workspaceArea(f.path) === "packages/core").length,
+    1,
+  );
+  assert.equal(
+    selected.filter((f) => workspaceArea(f.path) === "services/api").length,
+    5,
+  );
+  // Without fairness, priority sort would take 9 from services/api alone
+  assert.ok(
+    selected.some((f) => f.path.startsWith("apps/web/")),
+    "frontend must appear despite lower volume",
+  );
+});
+
+test("formatRepoMap fair budget keeps multiple workspaces under tight cap", () => {
+  const root = makeTempProject();
+  writeFile(root, "package.json", '{"name":"mono","scripts":{"test":"node --test"}}\n');
+  for (let i = 0; i < 30; i++) {
+    writeFile(
+      root,
+      `services/api/src/domain/entity${i}.ts`,
+      `export class Entity${i} {}\nexport function make${i}() {}\nexport interface I${i} {}\n`,
+    );
+  }
+  writeFile(
+    root,
+    "apps/web/lib/client.ts",
+    `export function createWebClient() {}\n`,
+  );
+  writeFile(
+    root,
+    "packages/shared/src/index.ts",
+    `export function sharedUtil() {}\n`,
+  );
+
+  const scan = scanRepo(root);
+  const out = formatRepoMap(scan, { maxChars: 3500 });
+  assert.ok(out.length <= 3500);
+  assert.match(out, /apps\/web/);
+  assert.match(out, /packages\/shared/);
+  assert.match(out, /services\/api/);
+  assert.ok(!out.includes("migrations/"));
 });
 
 test("budgetToMaxChars prefers max-chars then budget tokens", () => {

@@ -3,7 +3,10 @@
  * Deterministic: symbols sorted, capped per file.
  */
 
-const MAX_SYMBOLS_PER_FILE = 12;
+/** Extract a few extra so format can show 5 + ellipsis when truncated. */
+export const MAX_SYMBOLS_PER_FILE = 8;
+/** How many symbols to show in the map line (plus `…` when more exist). */
+export const MAP_SYMBOL_DISPLAY_CAP = 5;
 const MAX_READ_BYTES = 64_000;
 
 export type SourceKind = "ts" | "js" | "py" | "go" | "rs" | "other";
