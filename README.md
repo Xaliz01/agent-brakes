@@ -38,6 +38,10 @@ Same repo, same commit, same model, same cross-domain backend task, **0 MCP**:
 npx agent-brakes init
 # optional: stricter repeated-read blocking
 # npx agent-brakes init --strict
+# local/dev: pin absolute node + CLI (npm link / custom nvm Node)
+# npx agent-brakes init --local
+# or override the hook command entirely:
+# npx agent-brakes init --command "/usr/bin/node /path/to/cli.js hook"
 ```
 
 Use Cursor as usual. Then:
@@ -61,8 +65,12 @@ npx agent-brakes init
 
 | Command | Purpose |
 | --- | --- |
-| `agent-brakes init [--strict] [--force] [--dry-run]` | Install/merge Cursor hooks + config |
-| `agent-brakes hook` | Stdin Cursor payload → guards + telemetry → stdout response |
+| `agent-brakes init [--strict] [--force] [--dry-run] [--command <cmd>] [--local]` | Install/merge Cursor hooks + config |
+| `agent-brakes hook [--root <dir>]` | Stdin Cursor payload → guards + telemetry → stdout response |
+
+`init --command <cmd>` writes that exact command into `.cursor/hooks.json`. `init --local` writes `"<process.execPath> <resolved-cli-path> hook"` (quoted when paths contain spaces) so linked or nvm-managed Node installs work from Cursor’s GUI process without `npx`/nvm on PATH. Default remains `npx -y agent-brakes hook` (or the local `node_modules/.bin` shim when present).
+
+`hook --root <dir>` (or `AGENT_BRAKES_ROOT`) forces the project root used for `.brakes/` state and telemetry — useful in multi-root Cursor workspaces.
 | `agent-brakes report [--last n] [--session id] [--json]` | Aggregate sessions / cost / waste |
 | `agent-brakes compare <A> <B> [--json]` | Side-by-side A/B with deltas |
 | `agent-brakes status` | Hook install + config + session count |
@@ -71,6 +79,8 @@ npx agent-brakes init
 Bin aliases: `agent-brakes` and `brakes`.
 
 Debug: `AGENT_BRAKES_DEBUG=1` or `"debug": true` in `.brakes/config.json` → `.brakes/state/debug.log`.
+
+Node: repository ships `.nvmrc` with `20` (engines: `node >= 18`).
 
 ### Token accounting (important)
 
@@ -132,9 +142,9 @@ Set `blockRepeatedFileReads` to `null` to disable unchanged-read blocking.
 
 ## How it works
 
-1. `init` registers one unified command per hook event: `npx -y agent-brakes hook` (or the local `node_modules/.bin/agent-brakes hook` when installed).
+1. `init` registers one unified command per hook event: `npx -y agent-brakes hook` by default (or `node_modules/.bin/…`, `--local`, or `--command`).
 2. On each event, Cursor sends JSON on stdin (`hook_event_name`, `conversation_id`, tool fields, token fields on `stop`, …).
-3. `hook` resolves the project root, loads `.brakes/config.json`, updates `.brakes/state/<conversation>.json`, appends `.brakes/usage.jsonl`, and prints a hooks response:
+3. `hook` resolves the project root (explicit `--root` / `AGENT_BRAKES_ROOT`, then tool path / session state / configured `.brakes` among multi-root `workspace_roots`), loads `.brakes/config.json`, updates `.brakes/state/<conversation>.json`, appends `.brakes/usage.jsonl`, and prints a hooks response:
    - deny: `{ "permission": "deny", "user_message": "...", "agent_message": "..." }`
    - warn (`postToolUse`): `{ "additional_context": "..." }`
    - warn (`preCompact`): `{ "user_message": "..." }`

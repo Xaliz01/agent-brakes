@@ -40,3 +40,28 @@ test("cli compare requires two sessions", () => {
   const bad = runCli(["compare", "only-one"], root);
   assert.notEqual(bad.status, 0);
 });
+
+test("cli init --command and --local", () => {
+  const root = makeTempProject();
+  const custom = runCli(
+    ["init", "--command", "node /tmp/agent-brakes/dist/cli.js hook"],
+    root,
+  );
+  assert.equal(custom.status, 0);
+  assert.match(custom.stdout, /node \/tmp\/agent-brakes\/dist\/cli\.js hook/);
+
+  const localRoot = makeTempProject();
+  const local = runCli(["init", "--local"], localRoot);
+  assert.equal(local.status, 0);
+  assert.match(local.stdout, /Hook command:/);
+  assert.match(local.stdout, /cli\.js hook/);
+});
+
+test("cli help documents --command and --local", () => {
+  const root = makeTempProject();
+  const help = runCli(["help"], root);
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /--command/);
+  assert.match(help.stdout, /--local/);
+  assert.match(help.stdout, /--root/);
+});

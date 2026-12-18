@@ -1,26 +1,35 @@
 #!/usr/bin/env node
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { runHook } from "./hook.js";
 import { initBrakes, statusBrakes, uninstallBrakes } from "./init.js";
 import { runReport } from "./report.js";
 import { runCompare } from "./compare.js";
+
+const CLI_PATH = fileURLToPath(import.meta.url);
 
 function printHelp(): void {
   const text = `
 agent-brakes — real-time guardrails & token telemetry for Cursor agents
 
 Usage:
-  agent-brakes init [--strict] [--force] [--dry-run]
-  agent-brakes hook
+  agent-brakes init [--strict] [--force] [--dry-run] [--command <cmd>] [--local]
+  agent-brakes hook [--root <dir>]
   agent-brakes report [--last <n>] [--session <id>] [--json]
   agent-brakes compare <sessionA> <sessionB> [--json]
   agent-brakes status
   agent-brakes uninstall
   agent-brakes help
 
+Init flags:
+  --command <cmd>  Override the hook command written to .cursor/hooks.json
+  --local          Use "<node> <this-cli> hook" (for npm link / local Node)
+
 Aliases: brakes
 
 Environment:
   AGENT_BRAKES_DEBUG=1   Write payload diagnostics to .brakes/state/debug.log
+  AGENT_BRAKES_ROOT=<dir>  Force project root for hook (same as --root)
 `.trim();
   process.stdout.write(`${text}\n`);
 }
@@ -36,11 +45,22 @@ function parseArgs(argv: string[]): {
 
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
-    if (arg === "--strict" || arg === "--force" || arg === "--dry-run" || arg === "--json") {
+    if (
+      arg === "--strict" ||
+      arg === "--force" ||
+      arg === "--dry-run" ||
+      arg === "--json" ||
+      arg === "--local"
+    ) {
       flags[arg.slice(2)] = true;
       continue;
     }
-    if (arg === "--last" || arg === "--session") {
+    if (
+      arg === "--last" ||
+      arg === "--session" ||
+      arg === "--command" ||
+      arg === "--root"
+    ) {
       const value = rest[i + 1];
       if (!value || value.startsWith("--")) {
         throw new Error(`Missing value for ${arg}`);
@@ -80,15 +100,29 @@ async function main(): Promise<void> {
       printHelp();
       return;
 
-    case "hook":
-      await runHook();
+    case "hook": {
+      const rootFlag =
+        typeof flags.root === "string" ? path.resolve(flags.root) : undefined;
+      await runHook({ root: rootFlag });
       return;
+    }
 
     case "init": {
+      if (flags.command !== undefined && flags.local === true) {
+        process.stderr.write(
+          "Error: --command and --local are mutually exclusive\n",
+        );
+        process.exitCode = 1;
+        return;
+      }
       const result = initBrakes({
         strict: flags.strict === true,
         force: flags.force === true,
         dryRun: flags["dry-run"] === true,
+        command:
+          typeof flags.command === "string" ? flags.command : undefined,
+        local: flags.local === true,
+        localCliPath: CLI_PATH,
       });
       if (result.dryRun) {
         process.stdout.write(

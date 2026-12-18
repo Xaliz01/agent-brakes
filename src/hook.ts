@@ -41,7 +41,12 @@ function toNumber(value: unknown): number | undefined {
   return undefined;
 }
 
-export async function runHook(): Promise<void> {
+export interface RunHookOptions {
+  /** Explicit project root from `--root` (overrides payload resolution). */
+  root?: string;
+}
+
+export async function runHook(options: RunHookOptions = {}): Promise<void> {
   try {
     const raw = await readStdin();
     const payload = parsePayload(raw);
@@ -50,7 +55,7 @@ export async function runHook(): Promise<void> {
       return;
     }
 
-    const projectRoot = resolveProjectRoot(payload);
+    const projectRoot = resolveProjectRoot(payload, options.root);
     const config = loadConfig(projectRoot);
     const debug =
       config.debug === true || process.env.AGENT_BRAKES_DEBUG === "1";

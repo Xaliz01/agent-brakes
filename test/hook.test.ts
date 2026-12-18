@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { makeTempProject, packageRoot, writeFile } from "./helpers.js";
 import { initBrakes } from "../dist/init.js";
@@ -10,9 +11,10 @@ function runHookCli(
   payload: unknown,
   cwd: string,
   env: Record<string, string> = {},
+  extraArgs: string[] = [],
 ): { stdout: string; stderr: string; status: number | null } {
   const cli = path.join(packageRoot(), "dist", "cli.js");
-  const result = spawnSync(process.execPath, [cli, "hook"], {
+  const result = spawnSync(process.execPath, [cli, "hook", ...extraArgs], {
     cwd,
     input: JSON.stringify(payload),
     encoding: "utf8",
@@ -154,4 +156,78 @@ test("AGENT_BRAKES_DEBUG writes debug.log", () => {
   const debugLog = path.join(root, ".brakes", "state", "debug.log");
   assert.ok(fs.existsSync(debugLog));
   assert.match(fs.readFileSync(debugLog, "utf8"), /hook_payload/);
+});
+
+test("multi-root hook writes telemetry to configured repo-b, stop follows session", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "agent-brakes-hook-mr-"));
+  const repoA = path.join(base, "repo-a");
+  const repoB = path.join(base, "repo-b");
+  fs.mkdirSync(repoA, { recursive: true });
+  fs.mkdirSync(repoB, { recursive: true });
+  initBrakes({ projectRoot: repoB });
+  writeFile(repoB, "src/x.ts", "export {}\n");
+
+  const conversationId = "mr-hook-1";
+  const tool = runHookCli(
+    {
+      hook_event_name: "preToolUse",
+      conversation_id: conversationId,
+      workspace_roots: [repoA, repoB],
+      cwd: repoA,
+      tool_name: "Read",
+      tool_input: { path: path.join(repoB, "src/x.ts") },
+    },
+    repoA,
+  );
+  assert.equal(tool.status, 0);
+
+  assert.ok(fs.existsSync(path.join(repoB, ".brakes", "usage.jsonl")));
+  assert.equal(fs.existsSync(path.join(repoA, ".brakes", "usage.jsonl")), false);
+
+  const stop = runHookCli(
+    {
+      hook_event_name: "stop",
+      conversation_id: conversationId,
+      workspace_roots: [repoA, repoB],
+      cwd: repoA,
+      input_tokens: 10,
+      output_tokens: 2,
+    },
+    repoA,
+  );
+  assert.equal(stop.status, 0);
+  const usage = fs.readFileSync(
+    path.join(repoB, ".brakes", "usage.jsonl"),
+    "utf8",
+  );
+  assert.match(usage, /preToolUse/);
+  assert.match(usage, /"event":"stop"/);
+});
+
+test("hook --root overrides workspace_roots[0]", () => {
+  const repoA = makeTempProject();
+  const repoB = makeTempProject();
+  initBrakes({ projectRoot: repoA });
+  initBrakes({ projectRoot: repoB });
+
+  const result = runHookCli(
+    {
+      hook_event_name: "stop",
+      conversation_id: "root-flag",
+      workspace_roots: [repoA, repoB],
+      cwd: repoA,
+      input_tokens: 1,
+      output_tokens: 1,
+    },
+    repoA,
+    {},
+    ["--root", repoB],
+  );
+  assert.equal(result.status, 0);
+  assert.ok(fs.existsSync(path.join(repoB, ".brakes", "usage.jsonl")));
+  const usageB = fs.readFileSync(
+    path.join(repoB, ".brakes", "usage.jsonl"),
+    "utf8",
+  );
+  assert.match(usageB, /root-flag/);
 });
