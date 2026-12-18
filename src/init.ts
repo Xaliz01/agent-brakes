@@ -334,6 +334,7 @@ export function statusBrakes(projectRoot = process.cwd()): {
       };
       if (cfg.enabled === false) guardsEnabled = false;
       const block = cfg.explorationBudget?.blockRepeatedFileReads;
+      // --strict sets blockRepeatedFileReads to 3; default is null (warn-only)
       strictMode = block === 3;
     } catch {
       strictMode = null;

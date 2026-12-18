@@ -120,7 +120,8 @@ export function defaultConfig(strict = false): BrakesConfig {
       warnAtReads: 30,
       warnAtGreps: 10,
       warnRepeatedFileReads: 3,
-      blockRepeatedFileReads: strict ? 3 : 4,
+      // Default: warn-only. Hard-block only in --strict (or explicit config).
+      blockRepeatedFileReads: strict ? 3 : null,
     },
     repeatedFileWrites: {
       warnAfter: 4,

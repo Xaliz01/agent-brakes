@@ -220,7 +220,7 @@ test("editing a file resets unchanged-read state so reads are allowed again", ()
     { root, state, config },
   );
 
-  assert.equal(state.fileReads["src/service.ts"], undefined);
+  assert.equal(Object.keys(state.fileReads).length, 0);
 
   const afterEdit = runGuard(
     {

@@ -79,11 +79,21 @@ export interface GuardResult extends GuardEvaluation {
   outputChars?: number;
 }
 
+export interface EvaluateGuardsOptions {
+  /**
+   * Observe-only: still update state, measure outputChars, and collect
+   * triggers for waste telemetry, but never emit deny/warn responses and
+   * never record self-denies.
+   */
+  observeOnly?: boolean;
+}
+
 export function evaluateGuards(
   payload: HookPayload,
   state: SessionState,
   config: BrakesConfig,
   projectRoot: string,
+  options: EvaluateGuardsOptions = {},
 ): GuardResult {
   const event = payload.hook_event_name ?? "";
   const responses: HookResponse[] = [];
@@ -146,8 +156,17 @@ export function evaluateGuards(
     collect(evaluateContextGrowth(payload, state, config));
   }
 
-  if (triggers.length > 0) {
+  if (triggers.length > 0 && !options.observeOnly) {
     state.guardTriggers.push(...triggers);
+  }
+
+  if (options.observeOnly) {
+    return {
+      response: {},
+      triggers,
+      state,
+      outputChars,
+    };
   }
 
   const response = mergeResponses(responses);

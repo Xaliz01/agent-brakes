@@ -212,10 +212,13 @@ test("enabled:false skips guard blocks but still logs telemetry", () => {
   const configPath = path.join(root, ".brakes", "config.json");
   const cfg = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
     enabled?: boolean;
-    explorationBudget: { blockRepeatedFileReads: number };
+    explorationBudget: { blockRepeatedFileReads: number | null };
+    largeToolOutput: { warnAtChars: number };
+    explorationBudgetWarn?: unknown;
   };
   cfg.enabled = false;
   cfg.explorationBudget.blockRepeatedFileReads = 2;
+  cfg.largeToolOutput.warnAtChars = 50;
   fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
 
   const payloadBase = {
@@ -234,6 +237,42 @@ test("enabled:false skips guard blocks but still logs telemetry", () => {
     assert.equal(result.status, 0);
     assert.equal(result.stdout.trim(), "{}");
   }
+
+  // Repeated writes observed as waste (no agent-visible warn)
+  for (let i = 0; i < 4; i++) {
+    const w = runHookCli(
+      {
+        conversation_id: "disabled-guards",
+        workspace_roots: [root],
+        cwd: root,
+        hook_event_name: "postToolUse",
+        tool_name: "StrReplace",
+        tool_input: {
+          path: "src/x.ts",
+          old_string: `v${i}`,
+          new_string: `v${i + 1}`,
+        },
+      },
+      root,
+    );
+    assert.equal(w.stdout.trim(), "{}");
+  }
+
+  const large = runHookCli(
+    {
+      conversation_id: "disabled-guards",
+      workspace_roots: [root],
+      cwd: root,
+      hook_event_name: "afterShellExecution",
+      tool_name: "Shell",
+      tool_use_id: "shell-large-off",
+      tool_input: { command: "npm test" },
+      tool_output: "y".repeat(80),
+      status: "0",
+    },
+    root,
+  );
+  assert.equal(large.stdout.trim(), "{}");
 
   const stop = runHookCli(
     {
@@ -259,6 +298,30 @@ test("enabled:false skips guard blocks but still logs telemetry", () => {
   assert.match(usage, /"event":"stop"/);
   assert.match(usage, /"inputTokens":42/);
   assert.doesNotMatch(usage, /"guard"/);
+  assert.match(usage, /"wasteSignal"/);
+  assert.match(usage, /"outputChars":80/);
+
+  const reportCli = path.join(packageRoot(), "dist", "cli.js");
+  const report = spawnSync(
+    process.execPath,
+    [reportCli, "report", "--session", "disabled-guards", "--json"],
+    { cwd: root, encoding: "utf8" },
+  );
+  assert.equal(report.status, 0);
+  const sessions = JSON.parse(report.stdout) as Array<{
+    guardWarnings: number;
+    guardBlocks: number;
+    wasteSignals: {
+      repeatedFileReads: number;
+      repeatedFileWrites: number;
+      largeOutputs: number;
+    };
+  }>;
+  assert.equal(sessions[0].guardWarnings, 0);
+  assert.equal(sessions[0].guardBlocks, 0);
+  assert.ok(sessions[0].wasteSignals.repeatedFileReads >= 1);
+  assert.ok(sessions[0].wasteSignals.repeatedFileWrites >= 1);
+  assert.ok(sessions[0].wasteSignals.largeOutputs >= 1);
 });
 
 test("hook --root overrides workspace_roots[0]", () => {

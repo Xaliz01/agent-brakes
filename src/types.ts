@@ -100,6 +100,11 @@ export interface SessionState {
   recentHookDenies: string[];
   /** Fingerprints for denies when tool_use_id is absent. */
   recentHookDenyKeys: string[];
+  /**
+   * Keys for large/noisy shell output warnings already emitted this session
+   * (dedupe afterShellExecution vs postToolUse for the same command).
+   */
+  recentOutputWarnKeys: string[];
   terminalPollCount: number;
   compactionCount: number;
   contextPeakPercent: number;
@@ -207,6 +212,13 @@ export interface TelemetryRecord {
     rule: string;
     action: GuardAction;
     message: string;
+  };
+  /**
+   * Observed waste when guards are disabled (`enabled: false`): counted in
+   * report Waste without incrementing guardWarnings / guardBlocks.
+   */
+  wasteSignal?: {
+    rule: string;
   };
 }
 

@@ -75,7 +75,9 @@ test("modified file resets repeated-read counter", () => {
     { root, state, config },
   );
   assert.notEqual(afterChange.response.permission, "deny");
-  assert.equal(state.fileReads["src/app.ts"]?.count, 1);
+  const trackers = Object.values(state.fileReads);
+  assert.equal(trackers.length, 1);
+  assert.equal(trackers[0]?.count, 1);
 });
 
 test("writing a file resets its read tracker", () => {
@@ -105,7 +107,7 @@ test("writing a file resets its read tracker", () => {
     { root, state, config },
   );
 
-  assert.equal(state.fileReads["src/app.ts"], undefined);
+  assert.equal(Object.keys(state.fileReads).length, 0);
 
   const next = runGuard(
     {
@@ -337,11 +339,108 @@ test("exploration warnAtReads fires once at threshold", () => {
   assert.match(String(second.response.additional_context ?? ""), /Exploration budget/i);
 });
 
-test("strict defaults lower blockRepeatedFileReads to 3", () => {
+test("strict defaults hard-block at 3; default config is warn-only", () => {
   const strict = defaultConfig(true);
   const normal = defaultConfig(false);
   assert.equal(strict.explorationBudget.blockRepeatedFileReads, 3);
-  assert.equal(normal.explorationBudget.blockRepeatedFileReads, 4);
+  assert.equal(normal.explorationBudget.blockRepeatedFileReads, null);
+});
+
+test("different read slices of the same file do not share a counter", () => {
+  const root = makeTempProject();
+  writeFile(root, "src/big.ts", `${"line\n".repeat(200)}`);
+  const config = defaultConfig(false);
+  config.explorationBudget.blockRepeatedFileReads = 2;
+  const state = createEmptyState("sess-slices");
+
+  for (let i = 0; i < 3; i++) {
+    const r = runGuard(
+      {
+        hook_event_name: "preToolUse",
+        tool_name: "Read",
+        tool_input: { path: "src/big.ts", offset: 1, limit: 20 },
+      },
+      { root, state, config },
+    );
+    if (i < 1) assert.notEqual(r.response.permission, "deny");
+    if (i >= 1) assert.equal(r.response.permission, "deny");
+  }
+
+  // Different slice must not be blocked by the other slice's streak
+  // (string offset/limit as some hosts send)
+  const other = runGuard(
+    {
+      hook_event_name: "preToolUse",
+      tool_name: "Read",
+      tool_input: {
+        path: "src/big.ts",
+        offset: "40" as unknown as number,
+        limit: "20" as unknown as number,
+      },
+    },
+    { root, state, config },
+  );
+  assert.notEqual(other.response.permission, "deny");
+
+  const lineRange = runGuard(
+    {
+      hook_event_name: "preToolUse",
+      tool_name: "Read",
+      tool_input: { path: "src/big.ts", start_line: 80, end_line: 100 },
+    },
+    { root, state, config },
+  );
+  assert.notEqual(lineRange.response.permission, "deny");
+});
+
+test("default config never hard-blocks repeated unchanged reads", () => {
+  const root = makeTempProject();
+  writeFile(root, "src/app.ts", "export {}\n");
+  const config = defaultConfig(false);
+  assert.equal(config.explorationBudget.blockRepeatedFileReads, null);
+  const state = createEmptyState("sess-warn-only");
+
+  for (let i = 0; i < 8; i++) {
+    const r = runGuard(
+      {
+        hook_event_name: "preToolUse",
+        tool_name: "Read",
+        tool_input: { path: "src/app.ts" },
+      },
+      { root, state, config },
+    );
+    assert.notEqual(r.response.permission, "deny");
+  }
+});
+
+test("large/noisy shell output warns once across afterShellExecution + postToolUse", () => {
+  const root = makeTempProject();
+  const config = defaultConfig(false);
+  config.largeToolOutput.warnAtChars = 50;
+  const state = createEmptyState("sess-dedupe-out");
+  const big = "x".repeat(80);
+  const payloadBase = {
+    tool_name: "Shell",
+    tool_use_id: "shell-verbose-1",
+    tool_input: { command: "npm test -- --verbose" },
+    tool_output: big,
+  };
+
+  const first = runGuard(
+    { ...payloadBase, hook_event_name: "afterShellExecution", status: "0" },
+    { root, state, config },
+  );
+  assert.match(String(first.response.additional_context ?? ""), /Large tool output/i);
+
+  const second = runGuard(
+    { ...payloadBase, hook_event_name: "postToolUse" },
+    { root, state, config },
+  );
+  assert.equal(second.response.additional_context, undefined);
+  assert.equal(
+    state.guardTriggers.filter((t) => t.rule.includes("largeToolOutput")).length,
+    1,
+  );
 });
 
 test("state files are created under .brakes/state", () => {

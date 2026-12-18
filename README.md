@@ -96,7 +96,7 @@ Estimated **$** cost uses fresh input (`max(0, input − cacheRead)`), cache-rea
 
 | Guard | Default behavior |
 | --- | --- |
-| **explorationBudget** | Warn at 30 reads / 10 greps; warn at 3 unchanged re-reads; **block** at 4 (strict: 3) same file+slice while `mtime:size` unchanged |
+| **explorationBudget** | Warn at 30 reads / 10 greps; warn at 3 unchanged re-reads of the **same file+slice** (`offset`/`limit`/line-range). Default: **warn-only** (`blockRepeatedFileReads: null`). `--strict` hard-blocks at 3. |
 | **repeatedFileWrites** | Warn via `additional_context` after 4 writes to the same file (`blockAfter` optional / off by default — iterative Edit/StrReplace/Write are not hard-blocked) |
 | **repeatedShellFailures** | Warn after 3 consecutive **shell** failures; **deny** identical failing shell command ×3 or 6 consecutive shell failures. Scoped to Shell only — Read/Edit failures never lock out Shell. Our own `preToolUse` denials are ignored when Cursor emits `postToolUseFailure` for them. |
 | **largeToolOutput** | Warn when output ≥ 40 000 chars |
@@ -122,7 +122,7 @@ All hooks **fail open** (`{}\n`) on malformed stdin or unexpected errors so Curs
     "warnAtReads": 30,
     "warnAtGreps": 10,
     "warnRepeatedFileReads": 3,
-    "blockRepeatedFileReads": 4
+    "blockRepeatedFileReads": null
   },
   "repeatedFileWrites": { "warnAfter": 4, "blockAfter": null },
   "repeatedShellFailures": {
@@ -145,7 +145,7 @@ All hooks **fail open** (`{}\n`) on malformed stdin or unexpected errors so Curs
 }
 ```
 
-Set `blockRepeatedFileReads` to `null` to disable unchanged-read blocking.
+Default `blockRepeatedFileReads` is `null` (warn-only). Use `agent-brakes init --strict` (or set the value explicitly) to hard-block repeated unchanged reads of the same slice.
 
 ## How it works
 
