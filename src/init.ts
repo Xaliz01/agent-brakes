@@ -9,6 +9,7 @@ import {
   USAGE_FILE,
   brakesPaths,
 } from "./paths.js";
+import { generateMapRule, removeMapRule } from "./map/lifecycle.js";
 
 const HOOK_EVENTS = [
   "preToolUse",
@@ -33,6 +34,8 @@ export interface InitOptions {
   local?: boolean;
   /** Absolute path to this package's CLI entry (used with `local`). */
   localCliPath?: string;
+  /** Skip generating `.cursor/rules/agent-brakes-map.mdc` (default: generate). */
+  noMap?: boolean;
 }
 
 export interface InitResult {
@@ -42,6 +45,9 @@ export interface InitResult {
   createdHooks: boolean;
   updatedGitignore: boolean;
   dryRun: boolean;
+  /** Absolute path of the map rule when generated (or would be, on dry-run). */
+  mapPath: string | null;
+  mapWritten: boolean;
 }
 
 interface HookEntry {
@@ -238,6 +244,14 @@ export function initBrakes(options: InitOptions = {}): InitResult {
 
   const updatedGitignore = ensureGitignore(projectRoot, dryRun);
 
+  let mapPath: string | null = null;
+  let mapWritten = false;
+  if (options.noMap !== true) {
+    const map = generateMapRule(projectRoot, { dryRun });
+    mapPath = map.path;
+    mapWritten = map.written;
+  }
+
   return {
     hooksPath,
     configPath: writtenConfigPath,
@@ -245,40 +259,44 @@ export function initBrakes(options: InitOptions = {}): InitResult {
     createdHooks: !fs.existsSync(hooksPath) || dryRun,
     updatedGitignore,
     dryRun,
+    mapPath,
+    mapWritten,
   };
 }
 
 export function uninstallBrakes(projectRoot = process.cwd()): {
   hooksPath: string;
   removed: number;
+  mapRemoved: boolean;
 } {
   const hooksPath = path.join(projectRoot, HOOKS_JSON);
-  if (!fs.existsSync(hooksPath)) {
-    return { hooksPath, removed: 0 };
-  }
-
-  const existing = loadHooksFile(hooksPath);
   let removed = 0;
-  const hooks: Record<string, HookEntry[]> = {};
 
-  for (const [event, entries] of Object.entries(existing.hooks)) {
-    if (!Array.isArray(entries)) {
-      hooks[event] = entries;
-      continue;
-    }
-    const kept = entries.filter((h) => {
-      if (isAgentBrakesCommand(h?.command)) {
-        removed += 1;
-        return false;
+  if (fs.existsSync(hooksPath)) {
+    const existing = loadHooksFile(hooksPath);
+    const hooks: Record<string, HookEntry[]> = {};
+
+    for (const [event, entries] of Object.entries(existing.hooks)) {
+      if (!Array.isArray(entries)) {
+        hooks[event] = entries;
+        continue;
       }
-      return true;
-    });
-    if (kept.length > 0) hooks[event] = kept;
+      const kept = entries.filter((h) => {
+        if (isAgentBrakesCommand(h?.command)) {
+          removed += 1;
+          return false;
+        }
+        return true;
+      });
+      if (kept.length > 0) hooks[event] = kept;
+    }
+
+    const next: HooksFile = { version: existing.version || 1, hooks };
+    fs.writeFileSync(hooksPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
   }
 
-  const next: HooksFile = { version: existing.version || 1, hooks };
-  fs.writeFileSync(hooksPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-  return { hooksPath, removed };
+  const mapRemoved = removeMapRule(projectRoot);
+  return { hooksPath, removed, mapRemoved };
 }
 
 export function statusBrakes(projectRoot = process.cwd()): {

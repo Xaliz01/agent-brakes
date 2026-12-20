@@ -19,6 +19,8 @@ import {
   evaluateShellFailuresPre,
 } from "./shellFailures.js";
 import { evaluateLargeOutputAndNoise } from "./largeOutput.js";
+import { evaluateUnboundedReadPre } from "./unboundedRead.js";
+import { evaluateVerboseShellPre } from "./verboseShell.js";
 import {
   evaluateRepeatedToolCallsPre,
   trackToolCall,
@@ -116,6 +118,8 @@ export function evaluateGuards(
     collect(evaluateSessionBudgetPre(payload, state, config));
     // If already denying, still evaluate others for telemetry but deny wins
     collect(evaluateExplorationPre(payload, state, config, projectRoot));
+    collect(evaluateUnboundedReadPre(payload, state, config, projectRoot));
+    collect(evaluateVerboseShellPre(payload, state, config));
     collect(evaluateRepeatedWritesPre(payload, state, config));
     collect(evaluateShellFailuresPre(payload, state, config));
     collect(evaluateRepeatedToolCallsPre(payload, state, config));
