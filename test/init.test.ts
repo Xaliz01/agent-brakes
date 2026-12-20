@@ -7,8 +7,11 @@ import {
   uninstallBrakes,
   statusBrakes,
   ensureGitignore,
+  resolveHookCommand,
+  resolveLocalHookCommand,
+  shellQuote,
 } from "../dist/init.js";
-import { makeTempProject } from "./helpers.js";
+import { makeTempProject, packageRoot } from "./helpers.js";
 
 test("init installs hooks, config, and gitignore idempotently", () => {
   const root = makeTempProject();
@@ -169,4 +172,59 @@ test("init --force refreshes config", () => {
   };
   assert.equal(next.explorationBudget.warnAtReads, 30);
   assert.equal(next.explorationBudget.blockRepeatedFileReads, 3);
+});
+
+test("init --command overrides hook command in hooks.json", () => {
+  const root = makeTempProject();
+  const custom = "/opt/custom-node /opt/agent-brakes/dist/cli.js hook";
+  const result = initBrakes({ projectRoot: root, command: custom });
+  assert.equal(result.hookCommand, custom);
+
+  const hooks = JSON.parse(
+    fs.readFileSync(path.join(root, ".cursor", "hooks.json"), "utf8"),
+  ) as { hooks: Record<string, Array<{ command: string }>> };
+  for (const entries of Object.values(hooks.hooks)) {
+    const ours = entries.filter((h) => h.command.includes("agent-brakes"));
+    assert.equal(ours.length, 1);
+    assert.equal(ours[0].command, custom);
+  }
+
+  assert.equal(
+    resolveHookCommand(root, { command: "echo agent-brakes hook" }),
+    "echo agent-brakes hook",
+  );
+});
+
+test("init --local writes quoted node + cli hook command", () => {
+  const root = makeTempProject();
+  const cliPath = path.join(packageRoot(), "dist", "cli.js");
+  const expected = resolveLocalHookCommand(cliPath);
+  const result = initBrakes({
+    projectRoot: root,
+    local: true,
+    localCliPath: cliPath,
+  });
+  assert.equal(result.hookCommand, expected);
+  assert.match(result.hookCommand, /hook$/);
+  assert.ok(result.hookCommand.includes(shellQuote(process.execPath)) || result.hookCommand.includes(process.execPath));
+  assert.ok(result.hookCommand.includes("cli.js"));
+
+  const hooks = JSON.parse(
+    fs.readFileSync(path.join(root, ".cursor", "hooks.json"), "utf8"),
+  ) as { hooks: { preToolUse: Array<{ command: string }> } };
+  assert.equal(hooks.hooks.preToolUse.at(-1)?.command, expected);
+});
+
+test("shellQuote wraps paths with spaces", () => {
+  assert.equal(shellQuote("simple"), "simple");
+  assert.equal(shellQuote("/path/with space/node"), "'/path/with space/node'");
+  assert.equal(
+    resolveLocalHookCommand("/tmp/my cli/cli.js"),
+    `${shellQuote(process.execPath)} '/tmp/my cli/cli.js' hook`,
+  );
+});
+
+test("default resolveHookCommand stays npx when no local bin", () => {
+  const root = makeTempProject();
+  assert.equal(resolveHookCommand(root), "npx -y agent-brakes hook");
 });

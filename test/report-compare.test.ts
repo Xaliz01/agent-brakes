@@ -193,3 +193,146 @@ test("user pricing overrides apply", () => {
   assert.equal(p.inputPerMillion, 1);
   assert.equal(p.outputPerMillion, 5);
 });
+
+test("waste signals count from wasteSignal and deduped outputChars", () => {
+  const config = defaultConfig(false);
+  config.largeToolOutput.warnAtChars = 100;
+  const records: TelemetryRecord[] = [
+    {
+      ts: "2026-01-01T00:00:00.000Z",
+      conversationId: "waste-off",
+      event: "preToolUse",
+      toolName: "Read",
+      wasteSignal: { rule: "explorationBudget.blockRepeatedFileReads" },
+    },
+    {
+      ts: "2026-01-01T00:00:01.000Z",
+      conversationId: "waste-off",
+      event: "postToolUse",
+      toolName: "StrReplace",
+      wasteSignal: { rule: "repeatedFileWrites.warnAfter" },
+    },
+    {
+      ts: "2026-01-01T00:00:02.000Z",
+      conversationId: "waste-off",
+      event: "afterShellExecution",
+      toolName: "Shell",
+      toolUseId: "same-shell",
+      command: "npm test",
+      outputChars: 500,
+    },
+    {
+      ts: "2026-01-01T00:00:02.100Z",
+      conversationId: "waste-off",
+      event: "postToolUse",
+      toolName: "Shell",
+      toolUseId: "same-shell",
+      command: "npm test",
+      outputChars: 500,
+    },
+    {
+      ts: "2026-01-01T00:00:03.000Z",
+      conversationId: "waste-off",
+      event: "postToolUse",
+      toolName: "Grep",
+    },
+    {
+      ts: "2026-01-01T00:00:03.000Z",
+      conversationId: "waste-off",
+      event: "postToolUse",
+      toolName: "Grep",
+    },
+    {
+      ts: "2026-01-01T00:00:03.000Z",
+      conversationId: "waste-off",
+      event: "postToolUse",
+      toolName: "Grep",
+    },
+    {
+      ts: "2026-01-01T00:00:03.000Z",
+      conversationId: "waste-off",
+      event: "postToolUse",
+      toolName: "Grep",
+    },
+    {
+      ts: "2026-01-01T00:00:03.000Z",
+      conversationId: "waste-off",
+      event: "postToolUse",
+      toolName: "Grep",
+    },
+    {
+      ts: "2026-01-01T00:00:03.000Z",
+      conversationId: "waste-off",
+      event: "postToolUse",
+      toolName: "Grep",
+    },
+    {
+      ts: "2026-01-01T00:00:03.000Z",
+      conversationId: "waste-off",
+      event: "postToolUse",
+      toolName: "Grep",
+    },
+    {
+      ts: "2026-01-01T00:00:03.000Z",
+      conversationId: "waste-off",
+      event: "postToolUse",
+      toolName: "Grep",
+    },
+    {
+      ts: "2026-01-01T00:00:03.000Z",
+      conversationId: "waste-off",
+      event: "postToolUse",
+      toolName: "Grep",
+    },
+    {
+      ts: "2026-01-01T00:00:03.000Z",
+      conversationId: "waste-off",
+      event: "postToolUse",
+      toolName: "Grep",
+    },
+  ];
+
+  const [session] = aggregateSessions(records, config);
+  assert.equal(session.guardWarnings, 0);
+  assert.equal(session.guardBlocks, 0);
+  assert.equal(session.wasteSignals.repeatedFileReads, 1);
+  assert.equal(session.wasteSignals.repeatedFileWrites, 1);
+  assert.equal(session.wasteSignals.largeOutputs, 1);
+  assert.equal(session.wasteSignals.highGrepCounts, true);
+});
+
+test("compare header keeps spacing between truncated session ids", () => {
+  const root = makeTempProject();
+  const idA = "d4dcffc9-dd6d-407b-b111-aaaaaaaaaaaa";
+  const idB = "ab10d32c-54ac-4ad0-b222-bbbbbbbbbbbb";
+  seedTelemetry(root, [
+    {
+      ts: "2026-01-01T00:00:00.000Z",
+      conversationId: idA,
+      event: "stop",
+      inputTokens: 10,
+      outputTokens: 1,
+      cacheReadTokens: 0,
+    },
+    {
+      ts: "2026-01-02T00:00:00.000Z",
+      conversationId: idB,
+      event: "stop",
+      inputTokens: 5,
+      outputTokens: 1,
+      cacheReadTokens: 0,
+    },
+  ]);
+
+  const text = runCompare({
+    sessionA: "d4dcffc9",
+    sessionB: "ab10d32c",
+    projectRoot: root,
+  });
+  const idRow = text
+    .split("\n")
+    .find((line) => line.includes("d4dcffc9") && line.includes("ab10d32c"));
+  assert.ok(idRow, "expected short-id header row");
+  assert.match(idRow!, /d4dcffc9-\S+\s{2,}ab10d32c-/);
+  assert.doesNotMatch(idRow!, /…ab10d32c/);
+});

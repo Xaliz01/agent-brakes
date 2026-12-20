@@ -140,11 +140,16 @@ function padLeft(str: string, width: number): string {
   return " ".repeat(width - str.length) + str;
 }
 
+function fit(str: string, width: number): string {
+  if (width <= 0) return "";
+  if (str.length <= width) return str;
+  if (width === 1) return "…";
+  return `${str.slice(0, width - 1)}…`;
+}
+
 export function formatCompareText(result: CompareResult): string {
   const aId = result.sessionA.conversationId;
   const bId = result.sessionB.conversationId;
-  const short = (id: string) =>
-    id.length > 20 ? `${id.slice(0, 20)}…` : id;
 
   const lines: string[] = [];
   lines.push("agent-brakes compare");
@@ -152,22 +157,23 @@ export function formatCompareText(result: CompareResult): string {
   lines.push(`  B: ${bId}`);
   lines.push("");
 
-  const col = { label: 22, a: 14, b: 14, delta: 22 };
+  // Wide enough for truncated UUID prefixes; gap keeps A/B from colliding.
+  const col = { label: 22, a: 20, b: 20, delta: 24 };
+  const gap = "  ";
+  const ruleWidth = col.label + col.a + gap.length + col.b + col.delta;
   lines.push(
-    `${pad("Metric", col.label)}${padLeft("A", col.a)}${padLeft("B", col.b)}${padLeft("Δ (B−A)", col.delta)}`,
+    `${pad("Metric", col.label)}${padLeft("A", col.a)}${gap}${padLeft("B", col.b)}${padLeft("Δ (B−A)", col.delta)}`,
   );
-  lines.push(
-    `${pad(short(aId) === aId ? "" : "", 0)}${"─".repeat(col.label + col.a + col.b + col.delta)}`,
-  );
+  lines.push("─".repeat(ruleWidth));
 
-  // header already has A/B; add clarifying short ids row
+  // Clarifying short ids — right-pad A so truncated UUIDs never run into B.
   lines.push(
-    `${pad("", col.label)}${padLeft(short(aId), col.a)}${padLeft(short(bId), col.b)}${padLeft("", col.delta)}`,
+    `${pad("", col.label)}${pad(fit(aId, col.a), col.a)}${gap}${pad(fit(bId, col.b), col.b)}${pad("", col.delta)}`,
   );
 
   for (const m of result.metrics) {
     lines.push(
-      `${pad(m.label, col.label)}${padLeft(fmtValue(m.a, m.format), col.a)}${padLeft(fmtValue(m.b, m.format), col.b)}${padLeft(fmtDelta(m), col.delta)}`,
+      `${pad(m.label, col.label)}${padLeft(fmtValue(m.a, m.format), col.a)}${gap}${padLeft(fmtValue(m.b, m.format), col.b)}${padLeft(fmtDelta(m), col.delta)}`,
     );
   }
   lines.push("");

@@ -32,6 +32,7 @@ import {
   evaluateTerminalPollingPost,
   evaluateTerminalPollingPre,
 } from "./terminalPolling.js";
+import { consumeSelfDeny, rememberHookDeny } from "./selfDeny.js";
 
 function mergeResponses(
   responses: HookResponse[],
@@ -78,11 +79,21 @@ export interface GuardResult extends GuardEvaluation {
   outputChars?: number;
 }
 
+export interface EvaluateGuardsOptions {
+  /**
+   * Observe-only: still update state, measure outputChars, and collect
+   * triggers for waste telemetry, but never emit deny/warn responses and
+   * never record self-denies.
+   */
+  observeOnly?: boolean;
+}
+
 export function evaluateGuards(
   payload: HookPayload,
   state: SessionState,
   config: BrakesConfig,
   projectRoot: string,
+  options: EvaluateGuardsOptions = {},
 ): GuardResult {
   const event = payload.hook_event_name ?? "";
   const responses: HookResponse[] = [];
@@ -118,9 +129,15 @@ export function evaluateGuards(
     collect(evaluateTerminalPollingPost(payload, state, config));
     collect(evaluateLargeOutputAndNoise(payload, state, config));
   } else if (event === "postToolUseFailure") {
-    collect(evaluateSessionBudgetPost(payload, state, config));
-    collect(evaluateShellFailuresPost(payload, state, config, true));
-    collect(trackToolCall(payload, state, config));
+    // Our own preToolUse denials often arrive here — never count them as
+    // real tool failures (that was cascading into a Shell lockout).
+    if (consumeSelfDeny(state, payload)) {
+      // Swallow: no shell streak, no repeat-window pollution
+    } else {
+      collect(evaluateSessionBudgetPost(payload, state, config));
+      collect(evaluateShellFailuresPost(payload, state, config, true));
+      collect(trackToolCall(payload, state, config));
+    }
   } else if (event === "afterShellExecution") {
     const status = typeof payload.status === "string" ? payload.status : "";
     const successStatuses = new Set(["ok", "success", "0", "completed", ""]);
@@ -139,12 +156,28 @@ export function evaluateGuards(
     collect(evaluateContextGrowth(payload, state, config));
   }
 
-  if (triggers.length > 0) {
+  if (triggers.length > 0 && !options.observeOnly) {
     state.guardTriggers.push(...triggers);
   }
 
+  if (options.observeOnly) {
+    return {
+      response: {},
+      triggers,
+      state,
+      outputChars,
+    };
+  }
+
+  const response = mergeResponses(responses);
+
+  // Remember denies so a subsequent postToolUseFailure is ignored
+  if (event === "preToolUse" && response.permission === "deny") {
+    rememberHookDeny(state, payload);
+  }
+
   return {
-    response: mergeResponses(responses),
+    response,
     triggers,
     state,
     outputChars,

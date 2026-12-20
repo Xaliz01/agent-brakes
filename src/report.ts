@@ -55,6 +55,27 @@ export function aggregateSessions(
   config: BrakesConfig,
 ): SessionAggregate[] {
   const byId = new Map<string, SessionAggregate>();
+  /** Dedupes large-output waste across twin shell events / rule+chars. */
+  const largeOutputSeen = new Set<string>();
+
+  function largeOutputKeys(rec: TelemetryRecord, id: string): string[] {
+    const keys: string[] = [];
+    if (rec.toolUseId) keys.push(`${id}|id:${rec.toolUseId}`);
+    if (rec.command) {
+      keys.push(
+        `${id}|cmd:${rec.command}|${typeof rec.outputChars === "number" ? rec.outputChars : ""}`,
+      );
+    }
+    keys.push(`${id}|${rec.ts}|${rec.event}|${rec.outputChars ?? ""}`);
+    return keys;
+  }
+
+  function noteLargeOutput(rec: TelemetryRecord, id: string, agg: SessionAggregate): void {
+    const keys = largeOutputKeys(rec, id);
+    if (keys.some((k) => largeOutputSeen.has(k))) return;
+    for (const k of keys) largeOutputSeen.add(k);
+    agg.wasteSignals.largeOutputs += 1;
+  }
 
   for (const rec of records) {
     const id = rec.conversationId || "unknown";
@@ -75,21 +96,27 @@ export function aggregateSessions(
       agg.contextPeakPercent = rec.contextUsagePercent;
     }
 
+    const wasteRule = rec.guard?.rule ?? rec.wasteSignal?.rule;
     if (rec.guard) {
       if (rec.guard.action === "block") agg.guardBlocks += 1;
       if (rec.guard.action === "warn") agg.guardWarnings += 1;
-      if (rec.guard.rule.includes("warnRepeatedFileReads")) {
+    }
+    if (wasteRule) {
+      if (
+        wasteRule.includes("warnRepeatedFileReads") ||
+        wasteRule.includes("blockRepeatedFileReads")
+      ) {
         agg.wasteSignals.repeatedFileReads += 1;
       }
-      if (rec.guard.rule.includes("repeatedFileWrites")) {
+      if (wasteRule.includes("repeatedFileWrites")) {
         agg.wasteSignals.repeatedFileWrites += 1;
       }
-      if (rec.guard.rule.includes("largeToolOutput")) {
-        agg.wasteSignals.largeOutputs += 1;
+      if (wasteRule.includes("largeToolOutput")) {
+        noteLargeOutput(rec, id, agg);
       }
       if (
-        rec.guard.rule.includes("repeatedShellFailures") ||
-        rec.guard.rule.includes("repeatedToolCalls")
+        wasteRule.includes("repeatedShellFailures") ||
+        wasteRule.includes("repeatedToolCalls")
       ) {
         agg.wasteSignals.shellLoops += 1;
       }
@@ -128,11 +155,12 @@ export function aggregateSessions(
       }
     }
 
+    // Fair for enabled:false: count large outputs from outputChars even without a rule
     if (
       typeof rec.outputChars === "number" &&
       rec.outputChars >= config.largeToolOutput.warnAtChars
     ) {
-      // already counted via guard usually; keep peak signal
+      noteLargeOutput(rec, id, agg);
     }
   }
 

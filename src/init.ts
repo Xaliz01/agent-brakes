@@ -24,6 +24,15 @@ export interface InitOptions {
   force?: boolean;
   dryRun?: boolean;
   projectRoot?: string;
+  /** Override the hook command written into `.cursor/hooks.json`. */
+  command?: string;
+  /**
+   * Write an absolute `"<node> <cli.js> hook"` command so local / npm-link
+   * installs work inside Cursor without relying on nvm/`npx` on PATH.
+   */
+  local?: boolean;
+  /** Absolute path to this package's CLI entry (used with `local`). */
+  localCliPath?: string;
 }
 
 export interface InitResult {
@@ -53,7 +62,35 @@ function isAgentBrakesCommand(command: unknown): boolean {
   );
 }
 
-export function resolveHookCommand(projectRoot: string): string {
+/** Quote a path for use in a Cursor hooks command string. */
+export function shellQuote(value: string): string {
+  if (value.length === 0) return "''";
+  if (!/[^\w@%+=:,./-]/u.test(value)) return value;
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+export function resolveLocalHookCommand(cliPath: string): string {
+  const node = shellQuote(process.execPath);
+  const cli = shellQuote(path.resolve(cliPath));
+  return `${node} ${cli} hook`;
+}
+
+export function resolveHookCommand(
+  projectRoot: string,
+  options: Pick<InitOptions, "command" | "local" | "localCliPath"> = {},
+): string {
+  if (typeof options.command === "string" && options.command.trim().length > 0) {
+    return options.command.trim();
+  }
+  if (options.local === true) {
+    const cliPath = options.localCliPath;
+    if (!cliPath) {
+      throw new Error(
+        "init --local requires the CLI path (run via the agent-brakes binary)",
+      );
+    }
+    return resolveLocalHookCommand(cliPath);
+  }
   const localUnix = path.join(
     projectRoot,
     "node_modules",
@@ -168,7 +205,11 @@ export function initBrakes(options: InitOptions = {}): InitResult {
   const force = options.force === true;
   const strict = options.strict === true;
 
-  const hookCommand = resolveHookCommand(projectRoot);
+  const hookCommand = resolveHookCommand(projectRoot, {
+    command: options.command,
+    local: options.local,
+    localCliPath: options.localCliPath,
+  });
   const hooksPath = path.join(projectRoot, HOOKS_JSON);
   const existing = loadHooksFile(hooksPath);
   const merged = mergeHooks(existing, hookCommand, force);
@@ -247,6 +288,8 @@ export function statusBrakes(projectRoot = process.cwd()): {
   sessionCount: number;
   hookCommand: string | null;
   strictMode: boolean | null;
+  /** Guardrails on/off (telemetry always runs). Defaults to true when unset. */
+  guardsEnabled: boolean;
 } {
   const hooksPath = path.join(projectRoot, HOOKS_JSON);
   const existing = loadHooksFile(hooksPath);
@@ -282,12 +325,16 @@ export function statusBrakes(projectRoot = process.cwd()): {
   }
 
   let strictMode: boolean | null = null;
+  let guardsEnabled = true;
   if (configExists) {
     try {
       const cfg = JSON.parse(fs.readFileSync(paths.config, "utf8")) as {
+        enabled?: boolean;
         explorationBudget?: { blockRepeatedFileReads?: number | null };
       };
+      if (cfg.enabled === false) guardsEnabled = false;
       const block = cfg.explorationBudget?.blockRepeatedFileReads;
+      // --strict sets blockRepeatedFileReads to 3; default is null (warn-only)
       strictMode = block === 3;
     } catch {
       strictMode = null;
@@ -301,5 +348,6 @@ export function statusBrakes(projectRoot = process.cwd()): {
     sessionCount,
     hookCommand,
     strictMode,
+    guardsEnabled,
   };
 }

@@ -41,7 +41,12 @@ function toNumber(value: unknown): number | undefined {
   return undefined;
 }
 
-export async function runHook(): Promise<void> {
+export interface RunHookOptions {
+  /** Explicit project root from `--root` (overrides payload resolution). */
+  root?: string;
+}
+
+export async function runHook(options: RunHookOptions = {}): Promise<void> {
   try {
     const raw = await readStdin();
     const payload = parsePayload(raw);
@@ -50,10 +55,11 @@ export async function runHook(): Promise<void> {
       return;
     }
 
-    const projectRoot = resolveProjectRoot(payload);
+    const projectRoot = resolveProjectRoot(payload, options.root);
     const config = loadConfig(projectRoot);
     const debug =
       config.debug === true || process.env.AGENT_BRAKES_DEBUG === "1";
+    const guardsDisabled = config.enabled === false;
 
     if (debug) {
       writeDebugLog(projectRoot, "hook_payload", {
@@ -70,7 +76,10 @@ export async function runHook(): Promise<void> {
         : "unknown";
 
     const state = loadState(projectRoot, conversationId);
-    const result = evaluateGuards(payload, state, config, projectRoot);
+    // When disabled: observe state/outputChars/waste, return {} (no warn/block).
+    const result = evaluateGuards(payload, state, config, projectRoot, {
+      observeOnly: guardsDisabled,
+    });
 
     // Refresh context peak from any event that carries it
     const pct = toNumber(payload.context_usage_percent);
@@ -115,13 +124,16 @@ export async function runHook(): Promise<void> {
       if (ctxPct !== undefined) record.contextUsagePercent = ctxPct;
     }
 
-    if (result.triggers.length > 0) {
+    if (!guardsDisabled && result.triggers.length > 0) {
       const primary = result.triggers[result.triggers.length - 1];
       record.guard = {
         rule: primary.rule,
         action: primary.action,
         message: primary.message,
       };
+    } else if (guardsDisabled && result.triggers.length > 0) {
+      const primary = result.triggers[result.triggers.length - 1];
+      record.wasteSignal = { rule: primary.rule };
     }
 
     // Annotate tool category lightly for report waste signals
@@ -134,29 +146,53 @@ export async function runHook(): Promise<void> {
 
     appendTelemetry(projectRoot, record);
 
-    // Emit one telemetry line per guard trigger for easy aggregation
-    for (const trigger of result.triggers) {
-      if (
-        record.guard &&
-        record.guard.rule === trigger.rule &&
-        record.guard.action === trigger.action
-      ) {
-        continue;
+    if (guardsDisabled) {
+      // Extra waste lines for remaining observed triggers (no guardWarnings)
+      for (const trigger of result.triggers) {
+        if (
+          record.wasteSignal &&
+          record.wasteSignal.rule === trigger.rule
+        ) {
+          continue;
+        }
+        appendTelemetry(projectRoot, {
+          ts: record.ts,
+          conversationId,
+          event: "waste",
+          model,
+          toolName: payload.tool_name,
+          toolUseId: payload.tool_use_id,
+          command: record.command,
+          path: record.path,
+          outputChars: result.outputChars,
+          wasteSignal: { rule: trigger.rule },
+        });
       }
-      appendTelemetry(projectRoot, {
-        ts: record.ts,
-        conversationId,
-        event: "guard",
-        model,
-        guard: {
-          rule: trigger.rule,
-          action: trigger.action,
-          message: trigger.message,
-        },
-      });
+    } else {
+      // Emit one telemetry line per guard trigger for easy aggregation
+      for (const trigger of result.triggers) {
+        if (
+          record.guard &&
+          record.guard.rule === trigger.rule &&
+          record.guard.action === trigger.action
+        ) {
+          continue;
+        }
+        appendTelemetry(projectRoot, {
+          ts: record.ts,
+          conversationId,
+          event: "guard",
+          model,
+          guard: {
+            rule: trigger.rule,
+            action: trigger.action,
+            message: trigger.message,
+          },
+        });
+      }
     }
 
-    writeHookResponse(result.response);
+    writeHookResponse(guardsDisabled ? {} : result.response);
   } catch (err) {
     if (process.env.AGENT_BRAKES_DEBUG === "1") {
       try {
